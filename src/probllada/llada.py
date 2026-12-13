@@ -55,6 +55,8 @@ def generate(model, tokenizer, prompt, *, length=64, steps=16, callback=None):
             if cuda:
                 torch.cuda.synchronize()
             elapsed_forward.append(time.perf_counter() - start)
+            if not torch.isfinite(output.logits).all():
+                raise FloatingPointError(f"Nonfinite LLaDA logits at denoising step {len(elapsed_forward)}")
             if callback is not None:
                 callback(len(elapsed_forward) - 1, tokens, output.logits)
             return output

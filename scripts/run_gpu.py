@@ -9,6 +9,7 @@ import subprocess
 import time
 import traceback
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pyarrow.parquet
 import torch
@@ -40,7 +41,7 @@ def load_rows(name):
 
 def last_number(text):
     values = re.findall(r"[-+]?(?:\d[\d,]*(?:\.\d+)?|\.\d+)", text)
-    return values[-1].replace(",", "") if values else None
+    return format(Decimal(values[-1].replace(",", "")).normalize(), "f") if values else None
 
 
 def masked_metrics(errors, score):
@@ -163,7 +164,8 @@ def sample(model, tokenizer, adapter, job):
     if kind == "gsm8k":
         extracted = last_number(result["text"])
         reference = last_number(job["answer"].split("####")[-1])
-        result.update(extracted=extracted, reference=reference, correct=extracted == reference)
+        result.update(extracted=extracted, reference=reference,
+                      correct=reference is not None and extracted == reference)
     return result
 
 
