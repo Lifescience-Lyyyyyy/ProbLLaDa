@@ -15,6 +15,7 @@ datasets/
 checkpoints/
 runs/
 logs/
+results/p2fix/
 *.safetensors
 *.ckpt
 *.pth

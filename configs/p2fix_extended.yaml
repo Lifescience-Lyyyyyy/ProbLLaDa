@@ -1,0 +1,5 @@
+{
+  "max_hours": 6, "legacy": 0, "new_text": 40, "new_solution": 40, "arithmetic": 24,
+  "prefixes": [4, 8, 16, 32, 64], "reference_prefixes": [4, 8, 16, 32, 64, 128],
+  "diagnostic_states": 12, "bootstrap": 500, "seed": 42
+}
