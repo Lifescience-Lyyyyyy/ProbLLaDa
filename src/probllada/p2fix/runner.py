@@ -67,10 +67,14 @@ def export(run, out, finished):
     write_rows(out / "runtime_profile.csv", timings)
     if generation:
         jsonl(out / "generation_results.jsonl", generation)
-    jsonl(out / "manifest.jsonl", ({"key": key, **sample["job"], "state": "completed",
-                                     "missing_probes": len(sample.get("missing", []))}
-                                    for key, sample in finished.items()))
-    jsonl(out / "failures.jsonl", (read(path) for path in sorted((run / "failures").glob("*.json"))))
+    failures = [read(path) for path in sorted((run / "failures").glob("*.json"))]
+    manifest = [{"key": key, **sample["job"], "state": "completed",
+                 "missing_probes": len(sample.get("missing", []))} for key, sample in finished.items()]
+    manifest.extend({"key": item["key"], "state": "failed", "reason": item["reason"]} for item in failures)
+    jsonl(out / "manifest.jsonl", manifest)
+    failures.extend({"key": key, "scope": "optional_or_degenerate_probe", **event}
+                    for key, sample in finished.items() for event in sample.get("missing", []))
+    jsonl(out / "failures.jsonl", failures)
 
 
 def main():

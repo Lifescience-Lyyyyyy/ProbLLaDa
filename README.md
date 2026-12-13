@@ -27,3 +27,5 @@ bash scripts/collect_results.sh
 在用户明确选用其他显卡做功能验证时，通过 `PROBLLADA_EXPECT_GPU` 指定预检要匹配的型号，例如 `PROBLLADA_EXPECT_GPU="RTX PRO 6000 Blackwell" bash scripts/run_first_gpu.sh`。每次运行记录实际显卡型号。
 
 上游固定版本和方法说明见 [源码核对](docs/UPSTREAM_AUDIT.md)、[数学说明](docs/MATHEMATICAL_SPEC.md) 和 [实验协议](docs/EXPERIMENT_PROTOCOL.md)。
+
+P2-Fix 的 Full MC、协方差诊断和 P3 的生成试验入口见 [P2-Fix/P3 实验协议](docs/P2FIX_PROTOCOL.md)。

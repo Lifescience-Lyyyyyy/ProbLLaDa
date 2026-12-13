@@ -336,10 +336,14 @@ def evaluate(model, tokenizer, job, profile):
         count = max(1, round(len(positions) * 0.1))
         high = scores["decision_aware"]
         scores["low_uncertainty"], scores["high_uncertainty"] = -high, high
+        frozen_remask = job["selection"].get("confirmed_remask_methods")
+        controls = {"random", "low_uncertainty", "high_uncertainty", "confidence_conflict", "confidence_remask"}
         interventions.append({"method": "none", "remasked_count": 0, "correct": baseline["correct"],
                               "initial_correct": baseline["correct"], "token_changes": 0,
                               "extra_forward_count": 0, "shared_probe_forward_count": 0})
         for strategy, values in scores.items():
+            if frozen_remask is not None and strategy not in controls and strategy not in frozen_remask:
+                continue
             select = positions[values.topk(count).indices]
             outcome = optional("remask_" + strategy, from_state=middle, intervention=select)
             if outcome is None:
