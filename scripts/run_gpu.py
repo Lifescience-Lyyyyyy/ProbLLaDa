@@ -45,25 +45,28 @@ def last_number(text):
 
 
 def masked_metrics(errors, score):
-    order = score.argsort(descending=True)
+    order = score.argsort(descending=True, stable=True)
     errors = errors[order].double().cpu()
     ordered = score[order].cpu()
     group_end = torch.cat((ordered[:-1] != ordered[1:], torch.ones(1, dtype=torch.bool)))
     ranks = torch.arange(1, 1 + len(errors), dtype=torch.float64)[group_end]
     tp = errors.cumsum(0)[group_end]
+    coverage_metrics = {
+        "error_rate": errors.mean().item(), "precision_at_5": errors[:5].mean().item(),
+        "risk_coverage": [
+            [coverage, errors[-max(1, int(coverage * len(errors))):].mean().item()]
+            for coverage in (0.25, 0.5, 0.75, 1.0)
+        ],
+    }
     if tp[-1] == 0 or tp[-1] == len(errors):
-        return {"auroc": None, "auprc": None, "error_rate": errors.mean().item()}
+        return {"auroc": None, "auprc": None, **coverage_metrics}
     recall = torch.cat((torch.zeros(1), tp / tp[-1]))
     fpr = torch.cat((torch.zeros(1), (ranks - tp) / (len(errors) - tp[-1])))
     precision = tp / ranks
     return {
         "auroc": torch.trapezoid(recall, fpr).item(),
         "auprc": (recall.diff() * precision).sum().item(),
-        "error_rate": errors.mean().item(), "precision_at_5": errors[:5].mean().item(),
-        "risk_coverage": [
-            [coverage, errors[:max(1, int(coverage * len(errors)))].mean().item()]
-            for coverage in (0.25, 0.5, 0.75, 1.0)
-        ],
+        **coverage_metrics,
     }
 
 
