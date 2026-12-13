@@ -15,7 +15,7 @@ VARIANTS = {"p0": (False, "independent"), "p1": (False, "efficient"),
 
 
 def depths(layers):
-    return tuple(sorted({min(layers, layer) for layer in (0, 4, 8, 12, 16, 20, 24, 28, 30, 32)}))
+    return tuple(sorted({min(layers, layer) for layer in (0, 4, 8, 12, 16, 20, 24, 28, 30, 31, 32)}))
 
 
 def trace(model, tokens, *, inject_depth=None, inject=None):
@@ -275,8 +275,8 @@ def local_diagnostics(model, native, moments, diag, runtime):
     for layer in (8, 16, 24, 31):
         block = backbone.blocks[layer]
         center = captured[layer]["input"]
-        variance = moments[layer if layer != 31 else 30][1]
-        if layer == 31:
+        variance = moments.get(layer, moments[30])[1]
+        if layer not in moments:
             variance = operators.block_moments(backbone.blocks[30], captured[30], variance[None],
                                                 True, "efficient", {})[0]
         rng = torch.Generator(device=model.device).manual_seed(101 + layer)
@@ -375,7 +375,7 @@ def structured_diagnostics(model, s, native, logits, mc, initial_factor, record,
     _, directions = pair_variance(lm_head, top.indices, reference[s.targets])
     margin_ref = mc["scores"]["margin_variance"].to(model.device)
     for start, label, source in [
-        *((b, "diagonal_input_tangent", {"variance": moments[b][1]}) for b in (8, 16, 24, 28, 30)),
+        *((b, "diagonal_input_tangent", {"variance": moments[b][1]}) for b in (31, 30, 28, 24, 16, 8)),
         (24, "centered_candidate_factors", {"sample_factors": mc["factors"]}),
         (28, "diagonal_then_tangent", {"variance": propagate(native, 8, moments[8][1][None],
                                                            "p3", stop=28)[0][0]}),

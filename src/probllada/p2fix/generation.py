@@ -267,7 +267,7 @@ def evaluate(model, tokenizer, job, profile):
     tokens = torch.cat((prompt, prompt.new_full((profile["length"],), mask)))
     steps, k = profile["steps"], profile["k"]
     budget = transfer_counts(profile["length"], steps)
-    generated, measurements = [], []
+    generated, measurements, absent = [], [], []
     base_suffix = None
 
     def run(name, strategy="confidence", *, weight=0.0, from_state=None, intervention=None, steps=steps):
@@ -292,6 +292,15 @@ def evaluate(model, tokenizer, job, profile):
         generated.append(row)
         return output, states, row
 
+    def optional(name, *args, **kwargs):
+        try:
+            return run(name, *args, **kwargs)
+        except (RuntimeError, ValueError, FloatingPointError) as exc:
+            if isinstance(exc, torch.OutOfMemoryError):
+                torch.cuda.empty_cache()
+            absent.append({"method": name, "reason": type(exc).__name__, "message": str(exc)})
+            return None
+
     base_suffix, states, baseline = run("official_confidence")
     start = time.perf_counter()
     official = official_generate()(model, prompt[None], steps=steps, gen_length=profile["length"],
@@ -302,14 +311,14 @@ def evaluate(model, tokenizer, job, profile):
                          "jvp_count": 0, "vjp_count": 0})
     if not torch.equal(official[0, len(prompt):], base_suffix):
         raise RuntimeError("deterministic equivalence failed for lambda=0 versus official generate")
-    run("random", "random")
-    run("entropy", "entropy")
-    run("margin", "margin")
+    optional("random", "random")
+    optional("entropy", "entropy")
+    optional("margin", "margin")
     selected_weights = job["selection"].get("confirmed_generation_weights", (0.25, 0.5, 0.75, 1.0))
     for weight in selected_weights:
-        run(f"commitment_lambda_{weight}", "fusion", weight=weight)
+        optional(f"commitment_lambda_{weight}", "fusion", weight=weight)
     matched_steps = min(profile["length"], steps + math.ceil(steps / 4) * k)
-    run("compute_matched_confidence", steps=matched_steps)
+    optional("compute_matched_confidence", steps=matched_steps)
     middle = states[steps // 2]
     t = {"full_forwards": 0, "candidate_count": 0}
     rng = torch.Generator(device=model.device).manual_seed(seed + 81)
@@ -318,7 +327,6 @@ def evaluate(model, tokenizer, job, profile):
         positions, scores = committed_risk(model, middle, len(prompt), mask, t, rng, k, tokenizer.all_special_ids)
     measurements.append({**timing.result, **t})
     interventions = []
-    absent = []
     if len(positions):
         count = max(1, round(len(positions) * 0.1))
         high = scores["decision_aware"]
@@ -328,12 +336,19 @@ def evaluate(model, tokenizer, job, profile):
                               "extra_forward_count": 0, "shared_probe_forward_count": 0})
         for strategy, values in scores.items():
             select = positions[values.topk(count).indices]
-            _, _, info = run("remask_" + strategy, from_state=middle, intervention=select)
+            outcome = optional("remask_" + strategy, from_state=middle, intervention=select)
+            if outcome is None:
+                continue
+            _, _, info = outcome
+            baseline_continuation = steps - steps // 2
             interventions.append({
                 "method": strategy, "remasked_count": count, "correct": info["correct"],
                 "initial_correct": baseline["correct"], "token_changes": info["token_changes"],
-                "extra_forward_count": info["full_forwards"], "shared_probe_forward_count": t["full_forwards"],
-                "extra_forward_rows": info["forward_rows"], "shared_probe_forward_rows": t["forward_rows"],
+                "continuation_forward_calls": info["full_forwards"],
+                "extra_forward_count": info["full_forwards"] - baseline_continuation,
+                "shared_probe_forward_count": t["full_forwards"],
+                "extra_forward_rows": info["forward_rows"] - baseline_continuation,
+                "shared_probe_forward_rows": t["forward_rows"],
                 "incorrect_to_correct": not baseline["correct"] and info["correct"],
                 "correct_to_incorrect": baseline["correct"] and not info["correct"],
             })

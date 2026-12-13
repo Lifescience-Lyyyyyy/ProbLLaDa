@@ -157,7 +157,7 @@ def full_mc(model, tokens, anchor_logits, anchor_hidden, targets, probe, *, mask
     moments = {depth: OnlineMoments() for depth in (*depths, "final")}
     totals = torch.zeros_like(anchor_p)
     sum_entropy = torch.zeros_like(anchor_p[..., 0])
-    sum_kl, sum_js, sum_distance = (torch.zeros_like(sum_entropy) for _ in range(3))
+    sum_kl, sum_js, sum_distance, close_token_count = (torch.zeros_like(sum_entropy) for _ in range(4))
     top_ids, original_probs, margins, moving_margins, factors = [], [], [], [], []
     snapshots, seen, changed_count = {}, 0, 0
     embedding = model.model.transformer.wte.weight.detach()
@@ -183,8 +183,10 @@ def full_mc(model, tokens, anchor_logits, anchor_hidden, targets, probe, *, mask
             sum_entropy.add_(entropy_of(probability).sum(dim=0))
             sum_kl.add_((probability * (logp - anchor_logp)).sum(dim=-1).sum(dim=0))
             sum_js.add_(js(probability, anchor_p).sum(dim=0))
-            sum_distance.add_((1 - F.cosine_similarity(embedding[tops.indices[..., 0]].float(),
-                                                      anchor_embed.unsqueeze(0), dim=-1)).sum(dim=0))
+            distance = 1 - F.cosine_similarity(embedding[tops.indices[..., 0]].float(),
+                                               anchor_embed.unsqueeze(0), dim=-1)
+            sum_distance.add_(distance.sum(dim=0))
+            close_token_count.add_((distance.le(0.1) & tops.indices[..., 0].ne(ids[:, 0])).sum(dim=0))
             for depth, moment in moments.items():
                 moment.update(hidden[depth])
             if keep_factors_at is not None and len(factors) < 16:
@@ -203,11 +205,16 @@ def full_mc(model, tokens, anchor_logits, anchor_hidden, targets, probe, *, mask
             ),
             "changed_tokens_per_candidate": changed_count / seen,
         }
+        snapshot["scores"]["different_embedding_near_fraction"] = (close_token_count / seen).cpu()
         if prefix == prefixes[-1]:
+            all_margins = torch.cat(margins)
             snapshot["candidate_top1"] = torch.cat(top_ids).T.tolist()
             snapshot["candidate_anchor_probability"] = torch.cat(original_probs).T.tolist()
-            snapshot["candidate_fixed_margin"] = torch.cat(margins)[:, :, 0].T.tolist()
+            snapshot["candidate_fixed_margin"] = all_margins[:, :, 0].T.tolist()
             snapshot["candidate_top2_margin"] = torch.cat(moving_margins).T.tolist()
+            snapshot["competitor_ids"] = ids.cpu().tolist()
+            snapshot["competitor_margin_mean"] = all_margins.mean(dim=0).tolist()
+            snapshot["competitor_margin_variance"] = all_margins.var(dim=0).tolist()
             if factors:
                 deviations = torch.stack(factors).float()
                 snapshot["factors"] = (deviations - deviations.mean(dim=0)) / (len(factors) - 1) ** 0.5

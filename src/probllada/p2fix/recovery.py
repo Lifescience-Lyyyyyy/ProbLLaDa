@@ -1,8 +1,10 @@
 """Recovery jobs with shared Monte Carlo batches and per-token outputs."""
 
 import math
+import re
 import time
 from collections import defaultdict
+from fractions import Fraction
 
 import torch
 
@@ -150,6 +152,14 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=N
     sources = lexical_support(logits, forbidden, 32)
     p2_reference = None
     groups = defaultdict(int)
+    numbers = {}
+
+    def numeric_token(token):
+        if token not in numbers:
+            text = tokenizer.decode([token]).strip()
+            numbers[token] = Fraction(text) if re.fullmatch(r"[+-]?\d+(?:\.\d+)?", text) else None
+        return numbers[token]
+
     for label, family, tau, targets in probe_plan(s, job):
         group = groups[label]
         groups[label] += 1
@@ -183,9 +193,19 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=N
                                                            "changed_tokens": result["changed_tokens_per_candidate"]})
         largest = mc[prefixes[-1]]
         selected = targets.nonzero().flatten().tolist()
+        numerical_disagreement = []
+        for pos, candidate_ids in zip(selected, largest["candidate_top1"], strict=True):
+            original_num = numeric_token(int(prediction[pos]))
+            same_category = [numeric_token(token) for token in candidate_ids]
+            differing = sum(value is not None and value != original_num for value in same_category)
+            numerical_disagreement.append(differing / len(candidate_ids) if original_num is not None else torch.nan)
+        record({"different_numeric_token_fraction": torch.tensor(numerical_disagreement)}, targets,
+               label, "full_mc", prefixes[-1], blocks, group, "anchor_token_not_numeric")
         candidates.append({"method": label, "group": group, "positions": selected, "k": prefixes[-1],
                            **{name: largest[name] for name in ("candidate_top1", "candidate_anchor_probability",
-                                                               "candidate_fixed_margin", "candidate_top2_margin")}})
+                                                               "candidate_fixed_margin", "candidate_top2_margin",
+                                                               "competitor_ids", "competitor_margin_mean",
+                                                               "competitor_margin_variance")}})
         if label in {"original", "context"}:
             for depth in (8, "final"):
                 mean, variance = largest["moments"][depth]

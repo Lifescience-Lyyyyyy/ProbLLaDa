@@ -153,6 +153,33 @@ def all_stats(root, count):
     write_rows(root / "bootstrap_ci.csv", paired)
     write_rows(root / "confidence_conditioned.csv", conditioned)
     write_rows(root / "token_subgroups.csv", detailed)
+    comparisons = []
+    for part in ("legacy", "exploration", "confirmation"):
+        for lhs, lhs_score, rhs, rhs_score in (
+            ("context", "flip", "original", "flip"),
+            ("context_self_matched", "hidden_std", "self", "hidden_std"),
+            ("original", "flip", "original", "hidden_std"),
+        ):
+            k = 8 if "self" in rhs or "self" in lhs else 4
+            left = (lhs, "full_mc", 32, k, lhs_score)
+            right = (rhs, "full_mc", 32, k, rhs_score)
+            left_rows, right_rows = groups.get((part, left), []), groups.get((part, right), [])
+            ref = {row_key(row): row["uncertainty_score"] for row in right_rows
+                   if row["uncertainty_score"] is not None}
+            if left_rows and ref:
+                comparisons.append({"partition": part, "lhs": str(left), "rhs": str(right),
+                                    **bootstrap(left_rows, ref, count, 491)})
+    for (part, method), left_rows in groups.items():
+        if method[-1] != "standardized_margin_risk":
+            continue
+        for control in ("constant_variance_margin", "shuffled_variance_margin", "isotropic_variance_margin"):
+            other = (*method[:-1], control)
+            ref = {row_key(row): row["uncertainty_score"] for row in groups.get((part, other), [])
+                   if row["uncertainty_score"] is not None}
+            if ref:
+                comparisons.append({"partition": part, "lhs": str(method), "rhs": str(other),
+                                    **bootstrap(left_rows, ref, count, 491)})
+    write_rows(root / "paired_comparisons.csv", comparisons)
     leaderboard = []
     for table, accept in {
         "initialization": lambda r: r["propagation"] == "full_mc" and r["k"] in (4, 8)

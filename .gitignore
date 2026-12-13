@@ -16,6 +16,8 @@ checkpoints/
 runs/
 logs/
 results/p2fix/
+reports/P2FIX_REPORT.md
+reports/P3_EXPLORATION_REPORT.md
 *.safetensors
 *.ckpt
 *.pth

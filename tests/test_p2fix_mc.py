@@ -53,6 +53,9 @@ def test_mixture_factors_and_zero_variance_decision():
     var = ((embedding - expected).square() * support[:, None]).sum(dim=0)
     torch.testing.assert_close(mean[0], expected)
     torch.testing.assert_close(lex[0].square().sum(dim=0) + corr[0].square(), var)
+    samples = torch.multinomial(support, 32768, replacement=True, generator=torch.Generator().manual_seed(19))
+    torch.testing.assert_close(embedding[samples].mean(0), mean[0], atol=0.025, rtol=0)
+    torch.testing.assert_close(embedding[samples].var(0), var, atol=0.035, rtol=0)
     assert lex[1].count_nonzero() == corr[1].count_nonzero() == 0
     assert torch.equal(gaussian_flip(torch.tensor([0., 1., -1.]), torch.zeros(3)),
                        torch.tensor([0., 0., 1.]))
