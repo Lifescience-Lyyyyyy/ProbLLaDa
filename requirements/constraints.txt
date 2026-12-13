@@ -1,0 +1,6 @@
+accelerate==1.6.0
+huggingface-hub==0.34.4
+pyarrow==19.0.1
+pytest==8.3.5
+safetensors==0.5.3
+transformers==4.49.0
