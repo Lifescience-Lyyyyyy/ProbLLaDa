@@ -62,10 +62,15 @@ class Figures:
         self.manifest[name] = {"status": "rendered", "path": file.name}
 
 
-def bars(ax, data, key, value, x_label, *, chance=False):
-    picks = sorted((float(row[value]), row[key]) for row in data if number(row, value) is not None)
-    ax.barh(range(len(picks)), [v for v, _ in picks], color="#326d85")
-    ax.set_yticks(range(len(picks)), [label.replace("_", " ") for _, label in picks])
+def bars(ax, data, key, value, x_label, *, chance=False, interval=None):
+    picks = sorted((row for row in data if number(row, value) is not None), key=lambda row: float(row[value]))
+    ax.barh(range(len(picks)), [float(row[value]) for row in picks], color="#326d85")
+    ax.set_yticks(range(len(picks)), [row[key].replace("_", " ") for row in picks])
+    if interval:
+        for idx, row in enumerate(picks):
+            lo, hi = (number(row, field) for field in interval)
+            if lo is not None and hi is not None:
+                ax.hlines(idx, lo, hi, linewidth=1.3, color="#3c251b")
     ax.set_xlabel(x_label)
     if chance:
         ax.axvline(0.5, color="#6a6460", linewidth=0.9, linestyle=":")
@@ -117,7 +122,8 @@ def main():
     primary = [row for row in primary if int(row["k"]) == max_k] + [row for row in metrics
                                                                   if row["initialization"] == "anchor"]
     figures.figure("01_readout_auroc", "Error-detection readouts on exploration data",
-                   lambda ax: bars(ax, primary, "readout", "auroc", "Pooled AUROC", chance=True),
+                   lambda ax: bars(ax, primary, "readout", "auroc", "Pooled AUROC with 95% cluster CI",
+                                   chance=True, interval=("auroc_lo", "auroc_hi")),
                    primary, size=(7.2, max(4, len(primary) * .24)))
     init = [row for row in metrics if row["readout"] == "hidden_std"
             and ((row["k"] == "8" and row["propagation"] == "full_mc") or row["boundary"] == "0")]
@@ -233,9 +239,12 @@ def main():
     figures.figure("19_generation_compute", "Preliminary accuracy and generation cost",
                    lambda ax: scatter(ax, generation, "median_latency_seconds", "accuracy", "Median latency (s)",
                                       "Development accuracy", "partition"), generation)
-    intervention = [r for r in generation if r["strategy"].startswith("remask_")]
+    intervention = [{**r, "label": f"{r['strategy']} · {r['partition']} (n={r['questions']})"}
+                    for r in generation if r["strategy"].startswith("remask_")]
     figures.figure("20_counterfactual", "Same-state remasking versus original generation",
-                   lambda ax: bars(ax, intervention, "strategy", "paired_delta", "Paired change in correctness"), intervention)
+                   lambda ax: bars(ax, intervention, "label", "paired_delta", "Paired correctness change with 95% CI",
+                                   interval=("paired_lo", "paired_hi")),
+                   intervention, size=(8.3, max(4, len(intervention) * .28)))
     heat_rows = []
     token_path = root / "token_metrics.parquet"
     if token_path.is_file():
