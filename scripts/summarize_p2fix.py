@@ -53,7 +53,11 @@ def cuda_cost(rows, method, timings):
         label = f"{init}_43_rademacher"
     else:
         label = init.split(":", 1)[0]
-    entries = [entry for state in {r["state_id"] for r in rows} for entry in timings[state, label]]
+    states = {row["state_id"] for row in rows}
+    confirmed_label = f"confirmation_{init}_{prop.removeprefix('diagonal_')}"
+    entries = [entry for state in states for entry in (
+        timings.get((state, label)) or timings.get((state, confirmed_label), [])
+    )]
     return {
         "measured_regions": len(entries),
         "median_cuda_seconds": median_or_none([float(r["cuda_event_seconds"]) for r in entries]),
