@@ -134,7 +134,8 @@ def all_stats(root, count):
             extra[row["partition"], identity(row)].append(row)
         compute(extra)
         cheap = [r for r in exploration if r["propagation"] in ("diagonal_p0", "diagonal_p1", "diagonal_p2", "diagonal_p3")
-                 and r["readout"] == "standardized_margin_risk" and isinstance(r.get("delta_auroc"), float)]
+                 and r["k"] <= 8 and r["readout"] == "standardized_margin_risk"
+                 and isinstance(r.get("delta_auroc"), float)]
         best_cheap = max(cheap, key=lambda row: row["delta_auroc"], default=None)
         selection = {
             "source_run": root.parent.parent.name, "source_split": "exploration",

@@ -190,6 +190,12 @@ def strongest(risk, k, allowed):
     return risk.masked_fill(~allowed, -torch.inf).topk(k).indices
 
 
+def mixed_ranks(confidence, uncertainty, weight):
+    confidence_risk = 1 - confidence.float().cpu().numpy()
+    uncertainty = uncertainty.float().cpu().numpy()
+    return (1 - weight) * normalized_ranks(confidence_risk) + weight * normalized_ranks(uncertainty)
+
+
 def loop(model, prompt, tokens, budget, start, *, strategy, seed, k, selection=None, weight=0,
          intervention=None):
     tokens = tokens.clone()
@@ -225,8 +231,7 @@ def loop(model, prompt, tokens, budget, start, *, strategy, seed, k, selection=N
         elif strategy == "fusion" and weight and step % 4 == 0:
             positions = allowed.nonzero().flatten()
             uncertainty = candidate_risk(model, tokens, logits, positions, first, mask, tally, rng, k, selection)
-            mixed = ((1 - weight) * normalized_ranks((1 - confidence[positions]).cpu().numpy()) +
-                     weight * normalized_ranks(uncertainty.cpu().numpy()))
+            mixed = mixed_ranks(confidence[positions], uncertainty, weight)
             score = torch.full_like(confidence, -torch.inf, dtype=torch.float32)
             score[positions] = -torch.as_tensor(mixed, device=tokens.device, dtype=score.dtype)
         else:

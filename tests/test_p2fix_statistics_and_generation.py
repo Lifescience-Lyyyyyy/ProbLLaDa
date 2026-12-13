@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from probllada.p2fix.generation import arithmetic_checks, numeric_answer, transfer_counts
+from probllada.p2fix.generation import arithmetic_checks, mixed_ranks, numeric_answer, transfer_counts
 from probllada.p2fix.statistics import Ranked, bootstrap
 from probllada.p2fix.tangent import directional
 
@@ -25,6 +25,9 @@ def test_official_budget_and_arithmetic_unknown():
     assert [x["label"] for x in arithmetic_checks("2 + 3 = 5\n2 / 4 = 1\nThe story may be true.")] == [
         "verified", "arithmetic_error", "unknown"
     ]
+    confidence = torch.tensor([0.9, 0.3, 0.5], dtype=torch.bfloat16)
+    uncertainty = torch.tensor([0.3, 0.2, 0.8], dtype=torch.bfloat16)
+    np.testing.assert_array_equal(mixed_ranks(confidence, uncertainty, 0.5), [0.25, 0.5, 0.75])
 
 
 def test_tiny_attention_block_jvp():
