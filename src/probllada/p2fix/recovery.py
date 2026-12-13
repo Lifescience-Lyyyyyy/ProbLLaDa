@@ -26,6 +26,7 @@ def jobs(profile):
                         "sample_id": sample, "cluster": f"{name}:{docs[name][sample]}", "task": "text",
                         "ratio": ratio, "row": tables[name][sample],
                         "screen": ratio == 0.5 and ordinal < diagnostic and part != "confirmation",
+                        "structured": ratio == 0.5 and ordinal == 0 and part == "exploration" and diagnostic >= 8,
                     }
     for part in ("exploration", "confirmation"):
         for ordinal, sample in enumerate(ids["gsm8k"][part][:profile["new_solution"]]):
@@ -36,6 +37,7 @@ def jobs(profile):
                     "cluster": f"gsm8k:{sample}", "task": "solution",
                     "ratio": ratio, "row": tables["gsm8k"][sample],
                     "screen": ratio == 0.5 and ordinal < diagnostic and part == "exploration",
+                    "structured": ratio == 0.5 and ordinal == 0 and part == "exploration",
                 }
     for n, row in enumerate(arithmetic_questions(profile["arithmetic"], profile["seed"])):
         part = "exploration" if n % 2 == 0 else "confirmation"
@@ -142,7 +144,8 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None):
 
     record({"confidence": 1 - confidence[s.targets], "entropy": entropy[s.targets],
             "negative_margin": -margin[s.targets]}, s.targets, "anchor", "none")
-    sources = lexical_support(logits, sorted(set(tokenizer.all_special_ids) | {mask_id}), 32)
+    forbidden = sorted(set(tokenizer.all_special_ids) | {mask_id})
+    sources = lexical_support(logits, forbidden, 32)
     p2_reference = None
     groups = defaultdict(int)
     for label, family, tau, targets in probe_plan(s, job):
@@ -200,7 +203,8 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None):
                "original_v0", "diagonal_p0", 4, 8)
         decisions(model, s, logits, v0["final"][0], record, diagnostics, "original_v0", "diagonal_p0", 8, 4)
     if deep and p2_reference is not None:
-        deep.run(model, s, logits, anchor, p2_reference, sources, record, diagnostics, runtime, missing, batch_size)
+        deep.run(model, s, logits, anchor, p2_reference, sources, record, diagnostics, runtime, missing, batch_size,
+                 structured=job.get("structured", False), forbidden=forbidden)
     return {"job": {key: value for key, value in job.items() if key != "row"},
             "missing": missing, "candidate_traces": candidates, "diagnostics": dict(diagnostics),
             "runtime": runtime, "cpu_prepare_seconds": cpu_prep}, records, tensors
