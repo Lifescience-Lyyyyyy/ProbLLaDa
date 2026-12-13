@@ -1,4 +1,4 @@
-"""Run the bounded offline LLaDA smoke suite on one A100."""
+"""Run the bounded offline LLaDA smoke suite on one CUDA GPU."""
 
 import argparse
 import csv
@@ -251,7 +251,8 @@ def main():
     run = matching[-1] if args.resume else RUNS / datetime.now(timezone.utc).strftime(
         f"gpu-{args.profile}-%Y%m%dT%H%M%S%fZ")
     config = {"commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
-              "model": MODEL_REVISION, "datasets": DATASET_SPECS, "profile": args.profile, "seed": 42}
+              "model": MODEL_REVISION, "datasets": DATASET_SPECS, "profile": args.profile, "seed": 42,
+              "gpu": torch.cuda.get_device_name() if torch.cuda.is_available() else None}
     config = json.loads(json.dumps(config))
     if args.resume and json.loads((run / "config.json").read_text()) != config:
         parser.error("Run uses different code, assets or configuration")
@@ -288,6 +289,7 @@ def main():
     status("running")
     try:
         subprocess.run(["bash", "scripts/preflight_gpu.sh"], check=True)
+        write_json(run / "environment_gpu.json", json.loads((LOGS / "environment_gpu.json").read_text()))
         torch.manual_seed(42)
         model, tokenizer = load_checkpoint()
         warm_up = generate(model, tokenizer, prompt_ids(tokenizer, model, PROMPTS[0]), length=16, steps=4)

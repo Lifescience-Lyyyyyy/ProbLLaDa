@@ -14,7 +14,7 @@ def load_checkpoint():
     if not torch.cuda.is_available():
         raise RuntimeError("Load the full LLaDA checkpoint only in GPU mode")
     if torch.cuda.get_device_properties(0).total_memory < 38 * 1024 ** 3:
-        raise RuntimeError("This run requires an A100-class card with at least 38 GiB VRAM")
+        raise RuntimeError("This run requires at least 38 GiB of GPU memory")
     tokenizer = AutoTokenizer.from_pretrained(MODEL_DIR, local_files_only=True)
     model = AutoModel.from_pretrained(
         MODEL_DIR, trust_remote_code=True, local_files_only=True, use_safetensors=True,
