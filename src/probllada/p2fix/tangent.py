@@ -1,5 +1,7 @@
 """Randomized diagonal and projected covariance from native suffix derivatives."""
 
+import time
+
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
@@ -43,6 +45,9 @@ def probes(mean, generator, kind, *, variance=None, token_factors=None, sample_f
 
 
 def estimate(function, mean, emit, counts, *, seed, kind, targets=None, directions=None, epsilon=0.03):
+    if mean.is_cuda:
+        torch.cuda.synchronize(mean.device)
+    start = time.perf_counter()
     rng = torch.Generator(device=mean.device).manual_seed(seed)
     covariance = torch.zeros_like(mean, dtype=torch.float32)
     projected = None if directions is None else torch.zeros_like(directions[..., 0])
@@ -56,5 +61,7 @@ def estimate(function, mean, emit, counts, *, seed, kind, targets=None, directio
                 signal = (directions * tangent[0, targets, None]).sum(dim=-1)
                 projected.add_(signal.square())
             seen += 1
-        output[count] = covariance / seen, None if projected is None else projected / seen
+        if mean.is_cuda:
+            torch.cuda.synchronize(mean.device)
+        output[count] = covariance / seen, None if projected is None else projected / seen, time.perf_counter() - start
     return output, mode

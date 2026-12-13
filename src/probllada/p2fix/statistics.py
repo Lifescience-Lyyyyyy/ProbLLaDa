@@ -41,6 +41,21 @@ class Ranked:
         ap = float(np.sum(e * np.divide(tp, ranks, out=np.zeros_like(tp), where=ranks > 0)) / pos)
         return auc, ap
 
+    def batch_discrimination(self, multiplicities):
+        """Apply the same tied-score ranks to a bounded batch of bootstrap draws."""
+        weights = multiplicities[:, self.clusters]
+        n = np.add.reduceat(weights, self.starts, axis=1)
+        e = np.add.reduceat(weights * self.labels[None, :], self.starts, axis=1)
+        ranks, tp = n.cumsum(axis=1), e.cumsum(axis=1)
+        total, positives = ranks[:, -1], tp[:, -1]
+        negatives = total - positives
+        numerator = ((n - e) * (tp - 0.5 * e)).sum(axis=1)
+        auc = np.divide(numerator, positives * negatives, out=np.full(len(n), np.nan),
+                        where=(positives > 0) & (negatives > 0))
+        precision = np.divide(tp, ranks, out=np.zeros_like(tp, dtype=float), where=(ranks > 0))
+        ap = np.divide((e * precision).sum(axis=1), positives, out=np.full(len(n), np.nan), where=positives > 0)
+        return auc, ap
+
     def metrics(self, calibrated=False):
         auc, ap = self.discrimination()
         n, e = self.counts()
@@ -99,12 +114,13 @@ def bootstrap(rows, baseline, count, seed):
     resamples = np.random.default_rng(seed).multinomial(len(clusters), np.full(len(clusters), 1 / len(clusters)), size=count)
     deltas = [[], []]
     absolute = [[], []]
-    for weights in resamples:
-        paired = zip(a.discrimination(weights), b.discrimination(weights), strict=True)
+    for start in range(0, count, 32):
+        weights = resamples[start:start + 32]
+        paired = zip(a.batch_discrimination(weights), b.batch_discrimination(weights), strict=True)
         for idx, (x, y) in enumerate(paired):
-            if x is not None and y is not None:
-                deltas[idx].append(x - y)
-                absolute[idx].append(x)
+            eligible = np.isfinite(x) & np.isfinite(y)
+            deltas[idx].extend((x[eligible] - y[eligible]).tolist())
+            absolute[idx].extend(x[eligible].tolist())
     result = {"clusters": len(clusters), "tokens": len(valid), "bootstrap_resamples": count}
     for idx, key in enumerate(("auroc", "auprc")):
         for name, values in ((key, absolute[idx]), (f"delta_{key}", deltas[idx])):

@@ -215,7 +215,8 @@ def main():
                    lambda ax: lines(ax, shortlist, "method", "k", "relative_l2", "Probes", "Mean relative L2 error"),
                    shortlist)
     pareto = [{**r, "family": "Analytical", "cost": r.get("wall_seconds")} for r in sweep if r.get("wall_seconds")]
-    pareto += [{**r, "family": "Tangent nested pass", "cost": r["total_nested_wall_seconds"]} for r in tangent]
+    pareto += [{**r, "family": "Tangent nested pass",
+                "cost": r.get("prefix_wall_seconds") or r["total_nested_wall_seconds"]} for r in tangent]
     def frontier(ax):
         scatter(ax, pareto, "cost", "relative_l2", "Synchronized compute region (s)", "Relative L2 error", "family")
         seen = 1e20

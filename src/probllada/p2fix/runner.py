@@ -80,6 +80,7 @@ def main():
     parser.add_argument("--resume", type=Path)
     parser.add_argument("--stage", choices=("reference", "all", "confirmation"), default="all")
     parser.add_argument("--suite", choices=("p2fix", "p3"), default="p2fix")
+    parser.add_argument("--only-job", help="run one named state or question from the configured plan")
     parser.add_argument("--selection", type=Path, help="frozen P2-Fix method selection for P3")
     args = parser.parse_args()
     if not torch.cuda.is_available():
@@ -100,7 +101,7 @@ def main():
     batch = 8 if device.total_memory >= 80 * 1024**3 else 2
     setting = {"commit": commit, "model": MODEL_REVISION, "datasets": DATASET_SPECS,
                "gpu": device.name, "profile": args.profile, "parameters": profile, "stage": args.stage,
-               "suite": args.suite, "candidate_batch": batch,
+               "suite": args.suite, "candidate_batch": batch, "only_job": args.only_job,
                "selection": read(args.selection) if args.selection else None}
     setting = json.loads(json.dumps(setting))
     out = run / "results" / "p2fix"
@@ -134,6 +135,10 @@ def main():
     deep = None
     if args.suite == "p2fix" and args.stage != "reference":
         from . import propagation as deep
+    if args.only_job:
+        plan = [job for job in plan if job["key"] == args.only_job]
+        if not plan:
+            parser.error("Named job is not in the configured plan")
 
     def stop(*_):
         nonlocal stopped

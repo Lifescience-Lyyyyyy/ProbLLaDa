@@ -110,6 +110,10 @@ def sweeps(model, s, logits, anchor, mc, diag, runtime, record):
     all_depths = sorted(key for key in moments if isinstance(key, int))
     largest = len(mc["candidate_top1"][0])
     reference = moments["final"][1]
+    diag["boundary_sweep"].append({
+        "variant": "mc_final_reference", "boundary": len(native[1]), "analytical_layers": 0,
+        "kind": "post_final_norm_empirical_reference", "k": largest, **fidelity(reference, reference),
+    })
     for start in all_depths:
         for variant in ("p0", "p1", "p2", "p3", "joint") if start == 24 else ("p0", "p3"):
             with synchronized_measure(model.device, f"sweep_{variant}_{start}", full_forwards=0,
@@ -300,7 +304,16 @@ def local_diagnostics(model, native, moments, diag, runtime):
             fp32_norm_params = {name: parameter.detach().float() for name, parameter in block.attn_norm.named_parameters()}
             norm_fp32 = torch.func.functional_call(block.attn_norm, fp32_norm_params,
                                                   (center.float() + 0.03 * variance.sqrt() * draws,))
+            if layer == 31:
+                params = {name: parameter.detach().float() for name, parameter in block.named_parameters()}
+                with torch.nn.attention.sdpa_kernel(torch.nn.attention.SDPBackend.MATH):
+                    block_fp32 = torch.func.functional_call(
+                        block, params, (center.float() + 0.03 * variance.sqrt() * draws,),
+                        {"use_cache": False},
+                    )[0]
         runtime.append(timing.result)
+        if layer == 31:
+            timing.result["partial_layers"] += len(draws)
 
         def mean(tensor):
             return tensor.float().mean(dim=0)
@@ -343,6 +356,8 @@ def local_diagnostics(model, native, moments, diag, runtime):
             corrected = (additive + 2 * cov).clamp_min(0)
             compare(sublayer + "_residual", additive, exact, "independent")
             compare(sublayer + "_residual", corrected, exact, "empirical_p4")
+            compare(sublayer + "_residual", corrected, var(left.float() + right.float()),
+                    "empirical_p4_unrounded_sum")
             diag["residual_covariance"].append({
                 "layer": layer, "sublayer": sublayer, "covariance_mean": cov.mean().item(),
                 "covariance_abs_mean": cov.abs().mean().item(), "positive_fraction": cov.gt(0).float().mean().item(),
@@ -353,6 +368,8 @@ def local_diagnostics(model, native, moments, diag, runtime):
             })
         compare("entire_block", operators.block_moments(block, captured[layer], raw_u[None],
                                                        True, "efficient", {})[0], var(entire), "p3")
+        if layer == 31:
+            compare("entire_block", var(entire), var(block_fp32), "native_bf16_vs_fp32_math_sdpa")
     center = native[2]["input"].float()
     norm = backbone.ln_f
     inp_var = moments[len(captured)][1]
@@ -385,7 +402,8 @@ def structured_diagnostics(model, s, native, logits, mc, initial_factor, record,
         mean = captured[start]["input"]
         function = lambda value: tangent.suffix(backbone, start, value)
         emit = lambda rng, kind: tangent.probes(mean[0], rng, kind, **source).unsqueeze(0)
-        for seed, kind in ([(43, "rademacher"), (47, "gaussian")] if start == 24 else [(43, "rademacher")]):
+        for seed, kind in ([(43, "rademacher"), (47, "rademacher"), (43, "gaussian"), (47, "gaussian")]
+                           if start == 24 else [(43, "rademacher")]):
             counts = (1, 2, 4, 8, 16) if start in (24, 30) else (1, 2, 4)
             try:
                 with synchronized_measure(model.device, f"{label}_{seed}_{kind}", full_forwards=0,
@@ -399,11 +417,12 @@ def structured_diagnostics(model, s, native, logits, mc, initial_factor, record,
                     timing.result["jvp_count"] = 0
                     timing.result["central_difference_count"] = counts[-1]
                 runtime.append(timing.result)
-                for k, (variance, projected) in result.items():
+                for k, (variance, projected, prefix_seconds) in result.items():
                     stats = fidelity(variance[0], reference)
                     diag["tangent_results"].append({
                         "method": label, "boundary": start, "k": k, "seed": seed, "distribution": kind,
-                        "backend": mode, "total_nested_wall_seconds": timing.result["wall_seconds"],
+                        "backend": mode, "prefix_wall_seconds": prefix_seconds,
+                        "total_nested_wall_seconds": timing.result["wall_seconds"],
                         "projected_relative_l2": ((projected[:, 0] - margin_ref).norm() /
                                                   margin_ref.norm().clamp_min(1e-12)).item(), **stats,
                     })
