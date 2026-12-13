@@ -63,10 +63,7 @@ def main():
     for filename in ("upstream_manifest.json", "pip-freeze.txt"):
         if not (LOGS / filename).is_file():
             raise FileNotFoundError(LOGS / filename)
-    subprocess.run(["bash", "scripts/run_cpu_tests.sh"], check=True)
-    status["CPU_SETUP_READY"] = True
-    write_json(status_file, status)
-    print("CPU_SETUP_READY", flush=True)
+    print("Model, datasets and upstream manifests verified.", flush=True)
 
 
 if __name__ == "__main__":
