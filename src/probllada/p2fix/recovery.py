@@ -100,11 +100,13 @@ def probe_plan(s, job):
 
 
 @torch.inference_mode()
-def recover(model, tokenizer, job, profile, batch_size, *, deep=None):
+def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=None):
     prep = time.perf_counter()
     s = state(tokenizer, model, job)
     blocks = len(model.model.transformer.blocks)
     depths = deep.depths(blocks) if deep and job["screen"] else (8,)
+    if selected is not None:
+        depths = tuple(sorted({8, selected["boundary"]}))
     runtime, missing, records, candidates, tensors, diagnostics = [], [], [], [], {}, defaultdict(list)
     cpu_prep = time.perf_counter() - prep
     with synchronized_measure(model.device, "anchor", full_forwards=1, candidate_count=0,
@@ -164,7 +166,10 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None):
         elif label not in {"original", "context"}:
             prefixes = [prefixes[1]]
         depth_list = depths if label == "original" else (8,)
-        with synchronized_measure(model.device, label, full_forwards=prefixes[-1], candidate_count=prefixes[-1],
+        calls = sum(math.ceil((right - left) / batch_size)
+                    for left, right in zip([0, *prefixes[:-1]], prefixes, strict=True))
+        with synchronized_measure(model.device, label, full_forwards=calls, forward_rows=prefixes[-1],
+                                  candidate_count=prefixes[-1],
                                   partial_layers=0, jvp_count=0, vjp_count=0) as timing:
             mc = full_mc(model, s.tokens, logits, anchor["final"], targets, probe, mask_id=mask_id,
                          prefixes=prefixes, depths=depth_list, batch_size=batch_size, seed=s.seed + 7,
@@ -187,12 +192,12 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None):
                 key = f"{label}.{depth}"
                 tensors[f"{key}.mean"] = mean.cpu().contiguous()
                 tensors[f"{key}.variance"] = variance.cpu().contiguous()
-        if label == "original" and job["screen"]:
+        if label == "original" and (job["screen"] or selected is not None):
             p2_reference = largest
-    if job["screen"] and job["partition"] == "legacy":
+    if (job["screen"] and job["partition"] == "legacy") or selected is not None:
         adapter = Adapter(model)
-        with synchronized_measure(model.device, "v0_rerun", full_forwards=1, candidate_count=4,
-                                  partial_layers=40, jvp_count=0, vjp_count=0) as timing:
+        with synchronized_measure(model.device, "v0_rerun", full_forwards=1, forward_rows=1, candidate_count=4,
+                                  partial_layers=32, jvp_count=0, vjp_count=0) as timing:
             v0 = adapter.analyse(s.tokens[None], prediction[None], s.editable[None], count=4, seed=4242)
             if not torch.equal(logits, v0["output"].logits[0]):
                 raise RuntimeError("deterministic equivalence failed in V0 reference")
@@ -202,7 +207,9 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None):
         record({"hidden_std": v0["final"][0, s.targets].sqrt().mean(-1)}, s.targets,
                "original_v0", "diagonal_p0", 4, 8)
         decisions(model, s, logits, v0["final"][0], record, diagnostics, "original_v0", "diagonal_p0", 8, 4)
-    if deep and p2_reference is not None:
+    if selected is not None and p2_reference is not None:
+        deep.confirm(model, s, logits, p2_reference, record, diagnostics, runtime, forbidden, selected)
+    elif deep and p2_reference is not None:
         deep.run(model, s, logits, anchor, p2_reference, sources, record, diagnostics, runtime, missing, batch_size,
                  structured=job.get("structured", False), forbidden=forbidden)
     return {"job": {key: value for key, value in job.items() if key != "row"},

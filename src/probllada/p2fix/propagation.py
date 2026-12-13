@@ -458,3 +458,52 @@ def run(model, s, logits, anchor, reference, support, record, diagnostics, runti
                              reference["moments"]["final"][1], forbidden)
     if structured:
         structured_diagnostics(model, s, native, logits, reference, factors, record, diagnostics, runtime, missing)
+
+
+def confirm(model, s, logits, reference, record, diagnostics, runtime, forbidden, selected):
+    backbone = trace(model, s.tokens)
+    if not torch.equal(backbone[-1], logits):
+        raise RuntimeError("deterministic equivalence failed in analytical confirmation")
+    label, start = selected["initialization"], int(selected["boundary"])
+    mode = selected["propagation"].removeprefix("diagonal_").removesuffix("_shift")
+    if mode not in VARIANTS or selected["propagation"].endswith("_shift"):
+        raise ValueError("Select an independently deployable analytical propagation method")
+    k = int(selected["k"])
+    sources = None
+    with synchronized_measure(model.device, f"confirmation_{label}_{mode}", full_forwards=0, candidate_count=0,
+                              partial_layers=len(backbone[1]) - start, jvp_count=0, vjp_count=0) as timing:
+        if label == "original":
+            u = reference["moments"][start][1]
+            k = len(reference["candidate_top1"][0])
+        elif label == "original_v0":
+            # The standard V0 rerun in recovery already produces the frozen method.
+            return
+        else:
+            kind, _, width = label.rpartition("_top")
+            if start != 0 or kind not in ("categorical", "mixed", "bernoulli", "bernoulli_protected"):
+                raise ValueError(f"Unsupported analytical selection: {label}")
+            embedding = backbone[0].wte.weight.detach()
+            active = s.editable & ~s.targets if kind == "bernoulli_protected" else s.editable
+            if kind.startswith("bernoulli"):
+                ids = logits.argmax(-1, keepdim=True)
+                probs = torch.ones_like(ids, dtype=torch.float32)
+            else:
+                ids, probs, _ = lexical_support(logits, forbidden, int(width))
+            tau = 0 if kind == "categorical" else (s.targets.sum() / s.editable.sum()).clamp(0.1, 0.9).item()
+            _, lex, corr = embedding_moments(embedding, ids, probs, s.tokens, active, model.config.mask_token_id, tau)
+            u = lex.square().sum(dim=-2) + corr.square()
+            if kind == "mixed":
+                sources = {key: propagate(backbone, 0, u0[None], mode)[0][0]
+                           for key, u0 in (("lexical", lex.square().sum(dim=-2)), ("corruption", corr.square()))}
+        final, _, roundoff = propagate(backbone, start, u[None], mode)
+    if sources:
+        timing.result["partial_layers"] *= 3
+    runtime.append(timing.result)
+    if label == "original":
+        diagnostics["boundary_sweep"].append({
+            "variant": f"confirmed_{mode}", "boundary": start, "k": k, "roundoff_counts": roundoff,
+            "kind": "post_final_norm", "wall_seconds": timing.result["wall_seconds"],
+            **fidelity(final[0], reference["moments"]["final"][1]),
+        })
+    record({"hidden_std": final[0, s.targets].sqrt().mean(-1)}, s.targets, label, selected["propagation"], k, start)
+    decisions(model, s, logits, final[0], record, diagnostics, label, selected["propagation"], start, k, sources=sources)

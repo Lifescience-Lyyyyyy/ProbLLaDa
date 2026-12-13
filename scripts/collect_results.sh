@@ -14,6 +14,11 @@ for run in "$PROBLLADA_RUNS"/gpu-*; do
         [[ ! -f "$run/$name" ]] || files+=("$run/$name")
     done
 done
+for run in "$PROBLLADA_RUNS"/p2fix-* "$PROBLLADA_RUNS"/p3-*; do
+    if [[ -f "$run/results/p2fix/status.json" ]]; then
+        files+=("$run/results/p2fix" "$run/samples")
+    fi
+done
 if (( ${#files[@]} == 0 )); then
     echo "No completed manifests or summaries to collect." >&2
     exit 1

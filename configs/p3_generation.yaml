@@ -1,0 +1,5 @@
+{
+  "smoke": {"max_hours": 6, "exploration": 32, "confirmation": 0, "steps": 16, "length": 64, "k": 4, "seed": 42},
+  "core": {"max_hours": 6, "exploration": 0, "confirmation": 32, "steps": 16, "length": 64, "k": 4, "seed": 42},
+  "extended": {"max_hours": 6, "exploration": 0, "confirmation": 128, "steps": 32, "length": 128, "k": 4, "seed": 42}
+}

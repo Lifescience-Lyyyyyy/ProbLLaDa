@@ -78,7 +78,7 @@ def main():
     parser.add_argument("--profile", choices=("smoke", "core", "extended"), default="smoke")
     parser.add_argument("--max-hours", type=float, help="cumulative GPU hours across P2-Fix/P3 runs on this data disk")
     parser.add_argument("--resume", type=Path)
-    parser.add_argument("--stage", choices=("reference", "all"), default="all")
+    parser.add_argument("--stage", choices=("reference", "all", "confirmation"), default="all")
     parser.add_argument("--suite", choices=("p2fix", "p3"), default="p2fix")
     parser.add_argument("--selection", type=Path, help="frozen P2-Fix method selection for P3")
     args = parser.parse_args()
@@ -127,8 +127,12 @@ def main():
     else:
         suite = recovery
         plan = list(suite.jobs(profile))
+        if args.stage == "confirmation":
+            if not setting["selection"] or not setting["selection"].get("best_cheap_analytical"):
+                parser.error("Analytical confirmation requires a frozen exploration selection")
+            plan = [job for job in plan if job["partition"] == "confirmation"]
     deep = None
-    if args.suite == "p2fix" and args.stage == "all":
+    if args.suite == "p2fix" and args.stage != "reference":
         from . import propagation as deep
 
     def stop(*_):
@@ -169,7 +173,9 @@ def main():
             torch.cuda.reset_peak_memory_stats()
             try:
                 if suite is recovery:
-                    result, rows, tensors = suite.recover(model, tokenizer, job, profile, batch, deep=deep)
+                    selection = setting["selection"]["best_cheap_analytical"] if args.stage == "confirmation" else None
+                    result, rows, tensors = suite.recover(model, tokenizer, job, profile, batch,
+                                                         deep=deep, selected=selection)
                 else:
                     result, rows, tensors = suite.evaluate(model, tokenizer, job, profile)
             except Exception as exc:
