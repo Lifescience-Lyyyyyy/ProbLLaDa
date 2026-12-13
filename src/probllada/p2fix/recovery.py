@@ -102,13 +102,13 @@ def probe_plan(s, job):
 
 
 @torch.inference_mode()
-def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=None):
+def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected_method=None):
     prep = time.perf_counter()
     s = state(tokenizer, model, job)
     blocks = len(model.model.transformer.blocks)
     depths = deep.depths(blocks) if deep and job["screen"] else (8,)
-    if selected is not None:
-        depths = tuple(sorted({8, selected["boundary"]}))
+    if selected_method is not None:
+        depths = tuple(sorted({8, selected_method["boundary"]}))
     runtime, missing, records, candidates, tensors, diagnostics = [], [], [], [], {}, defaultdict(list)
     cpu_prep = time.perf_counter() - prep
     with synchronized_measure(model.device, "anchor", full_forwards=1, candidate_count=0,
@@ -192,16 +192,16 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=N
                                                            "tau": tau, "eligible": int(probe.eligible.sum()),
                                                            "changed_tokens": result["changed_tokens_per_candidate"]})
         largest = mc[prefixes[-1]]
-        selected = targets.nonzero().flatten().tolist()
+        selected_positions = targets.nonzero().flatten().tolist()
         numerical_disagreement = []
-        for pos, candidate_ids in zip(selected, largest["candidate_top1"], strict=True):
+        for pos, candidate_ids in zip(selected_positions, largest["candidate_top1"], strict=True):
             original_num = numeric_token(int(prediction[pos]))
             same_category = [numeric_token(token) for token in candidate_ids]
             differing = sum(value is not None and value != original_num for value in same_category)
             numerical_disagreement.append(differing / len(candidate_ids) if original_num is not None else torch.nan)
         record({"different_numeric_token_fraction": torch.tensor(numerical_disagreement)}, targets,
                label, "full_mc", prefixes[-1], blocks, group, "anchor_token_not_numeric")
-        candidates.append({"method": label, "group": group, "positions": selected, "k": prefixes[-1],
+        candidates.append({"method": label, "group": group, "positions": selected_positions, "k": prefixes[-1],
                            **{name: largest[name] for name in ("candidate_top1", "candidate_anchor_probability",
                                                                "candidate_fixed_margin", "candidate_top2_margin",
                                                                "competitor_ids", "competitor_margin_mean",
@@ -212,9 +212,9 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=N
                 key = f"{label}.{depth}"
                 tensors[f"{key}.mean"] = mean.cpu().contiguous()
                 tensors[f"{key}.variance"] = variance.cpu().contiguous()
-        if label == "original" and (job["screen"] or selected is not None):
+        if label == "original" and (job["screen"] or selected_method is not None):
             p2_reference = largest
-    if (job["screen"] and job["partition"] == "legacy") or selected is not None:
+    if (job["screen"] and job["partition"] == "legacy") or selected_method is not None:
         adapter = Adapter(model)
         with synchronized_measure(model.device, "v0_rerun", full_forwards=1, forward_rows=1, candidate_count=4,
                                   partial_layers=32, jvp_count=0, vjp_count=0) as timing:
@@ -227,8 +227,8 @@ def recover(model, tokenizer, job, profile, batch_size, *, deep=None, selected=N
         record({"hidden_std": v0["final"][0, s.targets].sqrt().mean(-1)}, s.targets,
                "original_v0", "diagonal_p0", 4, 8)
         decisions(model, s, logits, v0["final"][0], record, diagnostics, "original_v0", "diagonal_p0", 8, 4)
-    if selected is not None and p2_reference is not None:
-        deep.confirm(model, s, logits, p2_reference, record, diagnostics, runtime, forbidden, selected)
+    if selected_method is not None and p2_reference is not None:
+        deep.confirm(model, s, logits, p2_reference, record, diagnostics, runtime, forbidden, selected_method)
     elif deep and p2_reference is not None:
         deep.run(model, s, logits, anchor, p2_reference, sources, record, diagnostics, runtime, missing, batch_size,
                  structured=job.get("structured", False), forbidden=forbidden)

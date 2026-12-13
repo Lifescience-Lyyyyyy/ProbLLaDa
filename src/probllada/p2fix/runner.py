@@ -184,7 +184,7 @@ def main():
                 if suite is recovery:
                     selection = setting["selection"]["best_cheap_analytical"] if args.stage == "confirmation" else None
                     result, rows, tensors = suite.recover(model, tokenizer, job, profile, batch,
-                                                         deep=deep, selected=selection)
+                                                         deep=deep, selected_method=selection)
                 else:
                     result, rows, tensors = suite.evaluate(model, tokenizer, job, profile)
             except Exception as exc:
