@@ -29,3 +29,14 @@ bash scripts/collect_results.sh
 上游固定版本和方法说明见 [源码核对](docs/UPSTREAM_AUDIT.md)、[数学说明](docs/MATHEMATICAL_SPEC.md) 和 [实验协议](docs/EXPERIMENT_PROTOCOL.md)。
 
 P2-Fix 的 Full MC、协方差诊断和 P3 的生成试验入口见 [P2-Fix/P3 实验协议](docs/P2FIX_PROTOCOL.md)。
+# P4 无卡准备
+
+P4 使用独立的候选构造、前瞻不确定性读出和等预算生成干预模块。其无卡入口复用现有环境和固定数据，只运行小型 CPU 验证。
+
+```bash
+bash scripts/prepare_p4_cpu.sh
+bash scripts/run_p4_cpu_tests.sh
+bash scripts/run_p4.sh --profile smoke --plan
+```
+
+GPU 验证的顺序、预算和当前状态见 [P4 CPU 验收](docs/P4_CPU_READY.md) 和 [P4 实验计划](docs/P4_EXPERIMENT_PLAN.md)。

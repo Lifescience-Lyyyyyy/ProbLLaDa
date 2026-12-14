@@ -1,0 +1,62 @@
+{
+  "stages": {
+    "2": 6,
+    "3": 16,
+    "4": 4,
+    "7": 16
+  },
+  "probe_names": [
+    "corrected_original",
+    "future_random",
+    "future_random_count",
+    "future_125",
+    "future_750",
+    "future_lexical_wide",
+    "future_branch_random",
+    "future_branch_low_margin"
+  ],
+  "proposals": {
+    "future_random": {
+      "family": "future_completion",
+      "candidate_count": 32
+    },
+    "future_random_count": {
+      "family": "future_completion",
+      "strength": "fixed_count",
+      "completion_rate": 0.25,
+      "candidate_count": 64
+    }
+  },
+  "schedules": [
+    [
+      256,
+      64,
+      128
+    ],
+    [
+      128,
+      24,
+      64
+    ]
+  ],
+  "diagnostic_candidates": 8,
+  "operator_proposals": [
+    "bernoulli",
+    "fixed_count"
+  ],
+  "gaussian_scales": [
+    0.01,
+    0.03,
+    0.1
+  ],
+  "diagnostic_suffix_layers": 4,
+  "latent_methods": [
+    "no_noise",
+    "temperature",
+    "isotropic",
+    "analytical_total",
+    "candidate_factors"
+  ],
+  "latent_candidates": 4,
+  "latent_scale": 0.3
+}

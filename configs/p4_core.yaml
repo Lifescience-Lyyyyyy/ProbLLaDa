@@ -1,0 +1,58 @@
+{
+  "legacy_wiki_audit": 4,
+  "stages": {
+    "1": 8,
+    "2": 18,
+    "3": 16,
+    "4": 6
+  },
+  "probe_names": [
+    "legacy",
+    "corrected_original",
+    "context_deletion",
+    "future_random",
+    "future_random_count",
+    "future_confidence_top",
+    "future_confidence_weighted",
+    "future_margin_weighted",
+    "future_entropy_weighted",
+    "future_lexical",
+    "future_lexical_cold",
+    "future_native",
+    "future_native_stochastic",
+    "future_branch",
+    "future_local"
+  ],
+  "proposals": {
+    "future_random": {
+      "family": "future_completion",
+      "candidate_count": 8
+    },
+    "future_lexical": {
+      "family": "future_completion",
+      "lexical": "top_k",
+      "top_k": 8,
+      "completion_rate": 0.5,
+      "temperature": 1,
+      "candidate_count": 8
+    }
+  },
+  "schedules": [
+    [
+      128,
+      32,
+      128
+    ]
+  ],
+  "operator_proposals": [
+    "greedy",
+    "bernoulli",
+    "fixed_count"
+  ],
+  "gaussian_scales": [
+    0.01,
+    0.03,
+    0.1
+  ],
+  "diagnostic_suffix_layers": 1
+}

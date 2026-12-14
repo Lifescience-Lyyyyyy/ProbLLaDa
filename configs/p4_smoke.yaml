@@ -1,0 +1,35 @@
+{
+  "stages": {
+    "0": 2,
+    "1": 1,
+    "4": 1
+  },
+  "batch": 2,
+  "probe_names": [
+    "legacy",
+    "corrected_original",
+    "context_deletion",
+    "future_random",
+    "future_lexical"
+  ],
+  "schedules": [
+    [
+      32,
+      8,
+      32
+    ]
+  ],
+  "arithmetic": 0,
+  "extra_rows": 48,
+  "job_timeout_seconds": 240,
+  "operator_proposals": [
+    "fixed_count"
+  ],
+  "gaussian_scales": [
+    0.03
+  ],
+  "require_derivative_gate": true,
+  "official_gate": true,
+  "diagnostic_suffix_layers": 1,
+  "decision_targets": 1
+}

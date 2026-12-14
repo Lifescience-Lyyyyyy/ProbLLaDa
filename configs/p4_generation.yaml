@@ -1,0 +1,294 @@
+{
+  "shared": {
+    "seed": 42,
+    "batch": 4,
+    "extra_rows": 192,
+    "extra_seconds": 12,
+    "job_timeout_seconds": 600,
+    "diagnostic_candidates": 4,
+    "decision_targets": 2,
+    "schedules": [
+      [
+        128,
+        32,
+        128
+      ]
+    ],
+    "proposals": {
+      "legacy": {
+        "family": "legacy_p2fix_replacement",
+        "protect_targets": false,
+        "preserve_visible": false
+      },
+      "corrected_original": {
+        "family": "original_corrected"
+      },
+      "context_deletion": {
+        "family": "context_deletion"
+      },
+      "future_random": {
+        "family": "future_completion"
+      },
+      "future_random_count": {
+        "family": "future_completion",
+        "strength": "fixed_count",
+        "completion_rate": 0.25
+      },
+      "future_confidence_top": {
+        "family": "future_completion",
+        "selection": "confidence_top",
+        "completion_rate": 0.25
+      },
+      "future_confidence_weighted": {
+        "family": "future_completion",
+        "selection": "confidence",
+        "completion_rate": 0.25
+      },
+      "future_margin_weighted": {
+        "family": "future_completion",
+        "selection": "margin",
+        "completion_rate": 0.25
+      },
+      "future_entropy_weighted": {
+        "family": "future_completion",
+        "selection": "entropy",
+        "completion_rate": 0.25
+      },
+      "future_lexical": {
+        "family": "future_completion",
+        "lexical": "top_k",
+        "top_k": 8,
+        "completion_rate": 0.5,
+        "temperature": 1
+      },
+      "future_lexical_cold": {
+        "family": "future_completion",
+        "lexical": "top_k",
+        "top_k": 4,
+        "completion_rate": 0.25,
+        "temperature": 0.5
+      },
+      "future_lexical_wide": {
+        "family": "future_completion",
+        "lexical": "top_k",
+        "top_k": 16,
+        "completion_rate": 0.25,
+        "temperature": 1
+      },
+      "future_local": {
+        "family": "future_completion",
+        "strength": "fixed_count",
+        "locality": "local",
+        "window": 8,
+        "completion_rate": 0.25
+      },
+      "future_native": {
+        "family": "future_completion",
+        "horizon": 2,
+        "selection": "confidence_top",
+        "completion_rate": 0.5
+      },
+      "future_native_stochastic": {
+        "family": "future_completion",
+        "horizon": 4,
+        "selection": "confidence",
+        "lexical": "top_k",
+        "top_k": 8,
+        "completion_rate": 0.5
+      },
+      "future_native_one": {
+        "family": "future_completion",
+        "horizon": 1,
+        "selection": "confidence_top",
+        "completion_rate": 0.5
+      },
+      "future_branch": {
+        "family": "future_completion",
+        "completion_rate": 0.125
+      },
+      "future_branch_random": {
+        "family": "future_completion",
+        "completion_rate": 0.125
+      },
+      "future_branch_low_margin": {
+        "family": "future_completion",
+        "completion_rate": 0.125
+      },
+      "future_125": {
+        "family": "future_completion",
+        "completion_rate": 0.125
+      },
+      "future_750": {
+        "family": "future_completion",
+        "completion_rate": 0.75
+      },
+      "categorical_replacement": {
+        "family": "categorical_replacement",
+        "preserve_visible": false,
+        "lexical": "top_k",
+        "top_k": 8
+      }
+    },
+    "competitor_mode": {
+      "future_branch": "high_entropy",
+      "future_branch_random": "random",
+      "future_branch_low_margin": "low_margin"
+    },
+    "generation_baselines": [
+      "margin",
+      "entropy",
+      "random"
+    ],
+    "policies": [
+      {
+        "name": "original_flip",
+        "readout": "future_flip",
+        "proposal": "corrected_original",
+        "weight": 0.5
+      },
+      {
+        "name": "future_adaptation_0.25",
+        "readout": "adaptation_value",
+        "weight": 0.25,
+        "proposal": "future_random_count"
+      },
+      {
+        "name": "future_adaptation_0.5",
+        "readout": "adaptation_value",
+        "weight": 0.5,
+        "proposal": "future_random_count"
+      },
+      {
+        "name": "future_adaptation_0.75",
+        "readout": "adaptation_value",
+        "weight": 0.75,
+        "proposal": "future_random_count"
+      },
+      {
+        "name": "future_adaptation_1",
+        "readout": "adaptation_value",
+        "weight": 1,
+        "proposal": "future_random_count"
+      },
+      {
+        "name": "future_information",
+        "readout": "information_value",
+        "proposal": "future_lexical",
+        "weight": 0.5
+      },
+      {
+        "name": "future_anchor",
+        "readout": "future_anchor_risk",
+        "proposal": "future_random",
+        "weight": 0.5
+      },
+      {
+        "name": "future_mi_margin",
+        "readout": "future_mi",
+        "proposal": "future_lexical",
+        "base": "margin",
+        "weight": 0.5
+      },
+      {
+        "name": "future_flip_adaptive",
+        "readout": "future_flip",
+        "proposal": "future_random_count",
+        "trigger": "conflict",
+        "weight": 0.5,
+        "adaptive": true
+      }
+    ],
+    "remask_methods": [
+      {
+        "name": "remask_random",
+        "readout": "random"
+      },
+      {
+        "name": "remask_masked_confidence",
+        "readout": "masked_confidence"
+      },
+      {
+        "name": "remask_conflict",
+        "readout": "masked_margin_conflict"
+      },
+      {
+        "name": "remask_original_flip",
+        "readout": "future_flip",
+        "proposal": "corrected_original"
+      },
+      {
+        "name": "remask_future_flip",
+        "readout": "future_flip"
+      },
+      {
+        "name": "remask_future_anchor",
+        "readout": "future_anchor_risk"
+      },
+      {
+        "name": "remask_future_adaptation",
+        "readout": "adaptation_value"
+      }
+    ],
+    "arithmetic": 2
+  },
+  "pilot": {
+    "stages": {
+      "5": 32
+    },
+    "schedules": [
+      [
+        128,
+        32,
+        128
+      ],
+      [
+        64,
+        16,
+        64
+      ]
+    ],
+    "row_matched_control": true,
+    "row_matched_limit": 1
+  },
+  "confirmation": {
+    "stages": {
+      "6": 128
+    },
+    "schedules": [
+      [
+        128,
+        32,
+        128
+      ]
+    ],
+    "row_matched_control": true,
+    "row_matched_limit": 1
+  },
+  "diversification": {
+    "stages": {
+      "7": 16
+    },
+    "schedules": [
+      [
+        128,
+        32,
+        128
+      ]
+    ],
+    "latent_methods": [
+      "no_noise",
+      "temperature",
+      "isotropic",
+      "total_future",
+      "future_lexical",
+      "future_completion",
+      "analytical_total",
+      "candidate_factors",
+      "original_probformer",
+      "tangent_factors"
+    ],
+    "latent_candidates": 4,
+    "latent_scale": 0.3,
+    "latent_temperature": 0.5
+  }
+}
