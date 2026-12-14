@@ -113,6 +113,10 @@ def test_answer_parsing_and_paired_statistics():
     assert answer_extractors("step 23\n#### 1,200.50")["official_compatible"] == "1200.50"
     assert answer_extractors("step 23\n#### 1,200.50")["explicit_final"] == "2401/2"
     assert answer_extractors("Final answer: -3/2")["explicit_final"] == "-3/2"
+    assert answer_extractors("Intermediate result: 17.\nThe answer is: 33")["explicit_final"] == "33"
+    assert answer_extractors("Therefore: 21")["explicit_final"] == "21"
+    assert answer_extractors("Upon calculation, we find: 72")["explicit_final"] == "72"
+    assert answer_extractors(r"A subtotal is \boxed{6}." + "\nThe answer is: 9")["explicit_final"] == "9"
     row = answer_extractors("This intermediate calculation contains 8.")
     assert row["legacy_last_number"] == "8" and row["explicit_final"] is None
     assert exact_mcnemar(5, 0) == .0625

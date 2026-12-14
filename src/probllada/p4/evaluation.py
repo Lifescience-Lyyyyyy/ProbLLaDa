@@ -7,6 +7,7 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from fractions import Fraction
+from itertools import chain
 
 import numpy as np
 
@@ -65,10 +66,13 @@ def parse_number(text):
 def answer_extractors(text):
     upstream = re.search(r"#### (-?[0-9.,]+)", text)
     hashes = re.findall(r"(?m)^\s*####\s*([^\n]*)", text)
-    explicit = re.findall(r"(?im)^\s*(?:the\s+)?(?:final\s+answer|answer)\s*(?:is\b|:|=)\s*([^\n]+)", text)
-    explicit += re.findall(r"\\boxed\{([^{}]+)\}", text)
+    explicit = re.finditer(
+        r"(?im)^[ \t]*(?:(?:the[ \t]+)?(?:final[ \t]+answer|answer)[ \t]*(?:is\b[ \t]*[:=]?|[:=])"
+        r"|(?:therefore|thus|hence|upon calculation,[ \t]*we find)[ \t]*:)[ \t]*([^\n]+)", text)
+    boxed = re.finditer(r"\\boxed\{([^{}]+)\}", text)
+    final = max(chain(explicit, boxed), key=lambda match: match.start(), default=None)
     marked = parse_number(hashes[-1]) if hashes else None
-    answer = marked if marked is not None else parse_number(explicit[-1]) if explicit else None
+    answer = marked if marked is not None else parse_number(final[1]) if final is not None else None
     official = upstream[1].replace(",", "") if upstream else None
     return {"official_compatible": official, "explicit_final": answer, "legacy_last_number": legacy_answer(text)}
 
