@@ -50,10 +50,12 @@ def ablations(result):
             "adaptation_value":result["adaptation_value"],"information_value":result["information_value"]}
     values.update({f"mean_alpha_{a:g}":base-a*gain for a in ALPHAS})
     values.update({f"mean_variance_beta_{b:g}":base-gain+b*spread for b in BETAS if b})
-    values["constant_variance"]=base-gain+spread.mean()
+    values["mean_variance_alpha_0.5_beta_0.25"]=base-.5*gain+.25*spread
+    values["confidence_variance_only"]=base+.25*spread
+    values["constant_variance"]=base-gain+.25*spread.mean()
     for seed in SHUFFLE_SEEDS:
         values[f"shuffled_mean_{seed}"]=base-conditioned_shuffle(gain,p,seed)
-        values[f"shuffled_variance_{seed}"]=base-gain+conditioned_shuffle(spread,p,seed)
+        values[f"shuffled_variance_{seed}"]=base-gain+.25*conditioned_shuffle(spread,p,seed)
     return values
 
 
@@ -77,7 +79,7 @@ def make_proposal(state,logits,protected,config,*,deterministic=None,progress=0.
 
 
 def protected_probe(state,logits,positions,config,forward,*,generator,anchors=None,deterministic=None,
-                    adaptive=False,progress=0.,cache=None):
+                    adaptive=False,progress=0.,cache=None,block=None):
     protected=torch.zeros_like(state.editable)
     protected[positions]=True
     plan=make_proposal(state,logits,protected,config,deterministic=deterministic,progress=progress)
@@ -85,10 +87,13 @@ def protected_probe(state,logits,positions,config,forward,*,generator,anchors=No
         return None, {"reason":"no_eligible_context","candidate_count":0}
     key=(state.tokens.tolist(), state.editable.tolist(), state.forbidden, protected.tolist(),
          repr(config), deterministic, adaptive, progress, generator.initial_seed(),
-         None if anchors is None else anchors.tolist())
+         None if anchors is None else anchors.tolist(),block)
     if cache is not None and (saved:=cache.get(key)) is not None:
         result, info=saved
+        if not forward.reuse_probe(info["measured_probe_cost"]):
+            return None,{"reason":"matched_standalone_probe_budget","candidate_count":0}
         return {k:logits.new_tensor(v,dtype=torch.float32) for k,v in result.items()},{**info,"cache_hit":True}
+    before=(forward.probe_rows,forward.probe_calls,forward.probe_seconds)
     readout=FutureBelief(logits[positions],anchors)
     config_k=1 if deterministic else config.candidate_count
     if config.horizon>1:
@@ -105,7 +110,8 @@ def protected_probe(state,logits,positions,config,forward,*,generator,anchors=No
     while True:
         if not forward.can_probe(len(candidates)):
             break
-        if not candidates[:,protected].eq(state.mask_id).all():
+        if not candidates[:,protected].eq(state.mask_id).all() or (
+            config.family=="future_completion" and not candidates[:,~state.masked].eq(state.tokens[~state.masked]).all()):
             raise RuntimeError("Protected target exposed in P5 proposal")
         try:
             output=forward(candidates,kind="candidate")
@@ -123,9 +129,15 @@ def protected_probe(state,logits,positions,config,forward,*,generator,anchors=No
     selected=torch.cat(examined)
     result=readout.result()
     info={"candidate_count":readout.n, "candidate_groups":1, "cache_hit":False,
+          "target_protected":True,"protected_positions":positions.tolist(),
+          "eligible_positions":int(plan.active.sum()),"block":block,
           "proposal_rule":plan.rule, "actual_completion_mean":
           (selected.ne(state.mask_id)&state.masked).sum(-1).float().mean().item(),
           "changed_positions_mean":selected.ne(state.tokens).sum(-1).float().mean().item()}
+    info["measured_probe_cost"]=[a-b for a,b in zip((forward.probe_rows,forward.probe_calls,forward.probe_seconds),before,strict=True)]
+    if block is not None:
+        info["later_block_completions"]=int((selected[:,block[1]:].ne(state.mask_id)
+                                             &state.masked[block[1]:]).sum())
     if cache is not None:
         cache.put(key,({k:v.tolist() for k,v in result.items()},info))
     return result,info

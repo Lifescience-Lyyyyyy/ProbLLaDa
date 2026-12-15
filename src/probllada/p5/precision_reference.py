@@ -56,10 +56,10 @@ def _safe_fidelity(a,b):
         return {"relative_l2":None,"relative_l2_defined":False,
                 "absolute_l2":float((a-b).norm()),"scale_ratio":None,
                 "coordinate_pearson":None,"coordinate_spearman":None}
-    return {**fidelity(a,b),"absolute_l2":float((a-b).norm())}
+    return {**fidelity(a,b),"relative_l2_defined":True,"absolute_l2":float((a-b).norm())}
 
 
-def matched_fidelity(function,anchor,actual_inputs,*,center="anchor",randomized=0,check=None):
+def matched_fidelity(function,anchor,actual_inputs,*,center="anchor",randomized=0,check=None,profile=None):
     if len(actual_inputs)<2:
         raise ValueError("Need at least two candidates for matched fidelity")
     work_dtype=torch.float64 if anchor.dtype==torch.float64 else torch.float32
@@ -69,22 +69,29 @@ def matched_fidelity(function,anchor,actual_inputs,*,center="anchor",randomized=
     factors=(x-xbar)/math.sqrt(len(x))
     # Both contractions intentionally consume the same cast factors.
     actual=vjp_factors=factors.to(at)
-    def checked(call,x):
+    def checked(call,x,*,jvp=0,vjp=0):
         if check is not None:
             check()
-        return call(x).to(work_dtype)
+        value=call(x) if profile is None else profile.partial(lambda:call(x),jvp=jvp,vjp=vjp)
+        return value.to(work_dtype)
     primal=torch.stack([checked(function,s) for s in actual_inputs])
     expected=primal.var(0,unbiased=False)
-    jv=torch.stack([checked(lambda x:directional(function,at,x),f) for f in actual])
-    grads=input_gradients(function,at).to(work_dtype)
+    jv=torch.stack([checked(lambda x:directional(function,at,x),f,jvp=1) for f in actual])
+    grads=checked(lambda x:input_gradients(function,x),at,vjp=primal.shape[-1])
     vv=torch.einsum("mnd,knd->km",grads,vjp_factors.to(work_dtype))
-    shift=directional(function,anchor,(xbar-anchor.to(work_dtype)).to(anchor)).to(work_dtype)
-    predicted=function(anchor).to(work_dtype)+shift
+    shift=checked(lambda x:directional(function,anchor,x),(xbar-anchor.to(work_dtype)).to(anchor),jvp=1)
+    predicted=checked(function,anchor)+shift
+    rounded=primal.to(torch.bfloat16).to(work_dtype)
     result={"jvp":_safe_fidelity(jv.square().sum(0),expected),
             "vjp":_safe_fidelity(vv.square().sum(0),expected),
             "jvp_vjp_max_abs":float((jv-vv).abs().amax()),
+            "jvp_vjp_allclose":bool(torch.allclose(jv,vv,atol=1e-4,rtol=1e-3)),
+            "jvp_vjp_atol":1e-4,"jvp_vjp_rtol":1e-3,
+            "jvp_vjp_scale":float(vv.abs().amax()),
             "mean_margin_mae":float((predicted-primal.mean(0)).abs().mean()),
             "actual_variance":expected.tolist(),"jvp_variance":jv.square().sum(0).tolist(),
+            "bf16_margin_rounding_mae":float((rounded-primal).abs().mean()),
+            "rounded_margin_variance":rounded.var(0,unbiased=False).tolist(),
             "vjp_variance":vv.square().sum(0).tolist(),
             "diagonal_variance":torch.einsum("mnd,nd->m",grads.square(),factors.to(at).to(work_dtype).square().sum(0)).tolist(),
             "pairwise_flip":primal.lt(0).float().mean(0).tolist(),
@@ -95,20 +102,21 @@ def matched_fidelity(function,anchor,actual_inputs,*,center="anchor",randomized=
         rng=torch.Generator(device=at.device).manual_seed(147)
         signs=torch.randint(2,(randomized,len(factors)),generator=rng,device=at.device).to(work_dtype)*2-1
         vec=(signs@factors.flatten(1)).reshape(randomized,*anchor.shape).to(at)
-        jv_random=torch.stack([checked(lambda x:directional(function,at,x),v) for v in vec])
+        jv_random=torch.stack([checked(lambda x:directional(function,at,x),v,jvp=1) for v in vec])
         result["randomized_jvp"]=_safe_fidelity(jv_random.square().mean(0),expected)
         result["jvp_calls"]+=randomized
     return result
 
 
-def precision_sweep(function,anchor,noise,scales=SCALES,*,high_precision_anchor=None,check=None):
+def precision_sweep(function,anchor,noise,scales=SCALES,*,high_precision_anchor=None,check=None,profile=None,
+                    input_round_dtype=None):
     base=anchor if high_precision_anchor is None else high_precision_anchor
     before=base.to(torch.float64 if base.dtype==torch.float64 else torch.float32)
     for scale in scales:
         intended=noise*scale
-        values=(before+intended).to(anchor.dtype)
+        values=(before+intended).to(input_round_dtype or anchor.dtype).to(anchor.dtype)
         residual=values.to(before)-before
-        observed=matched_fidelity(function,anchor,values,check=check)
+        observed=matched_fidelity(function,anchor,values,check=check,profile=profile)
         yield {"scale":scale,"dtype":str(anchor.dtype),"intended_input_variance":float(intended.var(0,unbiased=False).mean()),
                "actual_cast_input_variance":float(residual.var(0,unbiased=False).mean()),
                "vanished_fraction":float(residual.eq(0).float().mean()),
@@ -116,19 +124,22 @@ def precision_sweep(function,anchor,noise,scales=SCALES,*,high_precision_anchor=
                **observed}
 
 
-def residual_components(block, x, noise, *, attention_bias=None):
+def residual_components(block, x, noise, *, attention_bias=None,profile=None):
     """Compare residuals on matched inputs and their actual pre-MLP activations."""
     def branch(y):
         return block(y[None], attention_bias=attention_bias,use_cache=False)[0][0]-y
 
     def audit(name, function, anchor, directions):
-        single,cross,joint=residual_diagnostics(function,anchor,directions)
-        simulated=torch.stack([function((anchor+v).to(anchor)).float() for v in directions])
+        def measured(task,*,calls,jvp=0):
+            return task() if profile is None else profile.partial(task,calls=calls,jvp=jvp)
+        n=len(directions)
+        single,cross,joint=measured(lambda:residual_diagnostics(function,anchor,directions),calls=n,jvp=n)
+        simulated=measured(lambda:torch.stack([function((anchor+v).to(anchor)).float() for v in directions]),calls=n)
         delta=simulated-simulated.mean(0)
         centered=directions.float()-directions.float().mean(0)
         empirical=(2*centered*delta).mean(0)
-        jacdiag, hutch=residual_hutchinson(function,anchor,centered.var(0,unbiased=False),2,
-                                        torch.Generator(device=anchor.device).manual_seed(53))
+        jacdiag, hutch=measured(lambda:residual_hutchinson(function,anchor,centered.var(0,unbiased=False),2,
+                                      torch.Generator(device=anchor.device).manual_seed(53)),calls=4,jvp=4)
         return {"component":name,"independent_mean":float(single.mean()),"joint_mean":float(joint.mean()),
                 "cross_norm":float(cross.norm()),"negative_fraction":float(cross.lt(0).float().mean()),
                 "empirical_cross_norm":float(empirical.norm()),
@@ -151,7 +162,8 @@ def residual_components(block, x, noise, *, attention_bias=None):
             return block.dropout(block.ff_out(block.act(block.ff_proj(norm))*block.up_proj(norm)))
 
         rows.append(audit("attention",lambda y:pre_mlp(y)-y,x,noise))
-        centered=pre_mlp(x)
-        delta=torch.stack([pre_mlp((x+v).to(x)).float()-centered.float() for v in noise])
+        account=(lambda fn:fn()) if profile is None else profile.partial
+        centered=account(lambda:pre_mlp(x))
+        delta=torch.stack([account(lambda:pre_mlp((x+v).to(x))).float()-centered.float() for v in noise])
         rows.append(audit("mlp",mlp,centered,delta))
     return rows

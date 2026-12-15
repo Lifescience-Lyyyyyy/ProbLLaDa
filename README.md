@@ -50,3 +50,5 @@ bash scripts/run_p5.sh --profile smoke --plan
 ```
 
 历史重评分的入口为 `bash scripts/run_p5_rescore.sh`，需要本地 P3/P4 归档。环境、复验结果和 GPU 启动命令见 [P5 CPU 验收](docs/P5_CPU_READY.md)。候选分布、干预和确认门槛见 [P5 数学说明](docs/P5_MATHEMATICAL_SPEC.md)、[协议审计](docs/P5_PROTOCOL_AUDIT.md) 和 [实验计划](docs/P5_EXPERIMENT_PLAN.md)。
+
+P5.1 的无卡验收、实现审计、历史重评分和 GPU 计划汇总在 [P5.1 综合报告](docs/P5_PATCH_REPORT.md)。

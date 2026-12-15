@@ -107,7 +107,7 @@ def test_branch_selection_charges_support_and_accepts_ordinary_sampling():
 
 
 def test_frozen_schedules_safe_resume_failure_and_output(tmp_path):
-    assert set(SCHEDULES)=={"legacy_short","legacy_medium","standard","standard_efficient","long_reasoning"}
+    assert {"legacy_short","legacy_medium","standard","standard_efficient","long_reasoning"}<=set(SCHEDULES)
     audit={"folds":{"diagnostic":list(range(32)),"exploration":list(range(32,160)),"confirmation":list(range(160,416))}}
     for profile in PROFILES:
         jobs=list(plan(profile,settings(profile),audit))
@@ -165,10 +165,13 @@ def test_matched_boundary_worker_executes_without_a_checkpoint(monkeypatch):
     state=layout(tokens,0,special_ids=(0,6))
     monkeypatch.setattr(diagnostics,"recovery",lambda *args:(state,tokens))
     cfg=settings("smoke")|{"boundaries":[1,0],"weighted_reference":True,"residual":False,
-                           "fp32_max_suffix":1,"scales":[.03],"scalar_k":[16]}
+                           "fp32_max_suffix":1,"scales":[.03],"scalar_k":[16],
+                           "directional_laws":["future_fixed_count","future_random"],
+                           "budget":{"extra_model_calls":200,"extra_vjp_count":24}}
     job={"sample_id":1,"diagnostic_index":0}
     data=diagnostics.decision_screen(job,{},model,None,cfg,time.monotonic()+30)
     assert data["analytical_vjp_results"][0]["candidate_rows"]==0
+    assert data["analytical_vjp_results"][1]["vjp_count"]==0 and data["gradient_reuse"][1]["avoided_vjp_count"]==1
     assert {r["boundary"] for r in data["boundary_sweep"]}=={0,1}
     assert len(data["precision_audit"])==3
     assert any(r["method"]=="weighted_empirical_factors" for r in data["matched_mc_fidelity"])

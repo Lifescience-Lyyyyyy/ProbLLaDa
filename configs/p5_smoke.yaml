@@ -10,7 +10,7 @@
     "extra_jvp_count": 128,
     "extra_wall_seconds": 90
   },
-  "questions": 1,
+  "questions": 2,
   "schedules": [
     "legacy_short"
   ],
@@ -25,6 +25,14 @@
       "alpha": 1,
       "deterministic": "confidence",
       "k": 1
+    },
+    {
+      "name": "empirical_mean_variance",
+      "proposal": "future_random",
+      "mode": "mean_variance",
+      "alpha": 0.5,
+      "beta": 0.25,
+      "k": 4
     }
   ],
   "diagnostic_k": 4,

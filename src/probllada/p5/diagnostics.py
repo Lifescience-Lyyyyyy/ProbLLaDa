@@ -5,12 +5,13 @@ from dataclasses import replace
 
 import torch
 
+from probllada.p4.generation import BudgetExceeded
 from probllada.p2fix.data import stable_seed, state as recovery_state
 from probllada.p2fix.probes import entropy_of
 from probllada.p4.probes import ProbeConfig, layout, rng
 
 from .controller import ProfiledForward
-from .decision_moments import fixed_margins, gaussian_flip, input_vjp, joint_gaussian, scalar_draw
+from .decision_moments import apply_margin_vjp, fixed_margins, gaussian_flip, joint_gaussian, margin_vjp, scalar_draw
 from .future_belief import ablations, make_proposal, matched_remask_factorial, protected_probe
 from .precision_reference import (_safe_fidelity, matched_fidelity, math_backend, precision_sweep,
                                   residual_components, suffix_function)
@@ -34,11 +35,13 @@ def proposal_settings(name,k=4):
     return ProbeConfig(candidate_count=k,group_count=1,**PROPOSALS[name])
 
 
-def recovery(job,question,model,tokenizer):
-    raw=recovery_state(tokenizer,model,{**job,"row":question,"task":"solution","ratio":.5})
+def recovery(job,question,model,tokenizer,*,with_kinds=False):
+    ratio=(.25,.5,.75)[job.get("state_index",1)]
+    raw=recovery_state(tokenizer,model,{**job,"row":question,"task":"solution","ratio":ratio})
     prefix=torch.tensor([name=="prompt" for name in raw.kinds],device=raw.tokens.device)
-    return layout(raw.tokens,model.config.mask_token_id,editable=raw.editable,prompt=prefix,
-                  special_ids=tokenizer.all_special_ids),raw.reference
+    state=layout(raw.tokens,model.config.mask_token_id,editable=raw.editable,prompt=prefix,
+                 special_ids=tokenizer.all_special_ids)
+    return (state,raw.reference,raw.kinds) if with_kinds else (state,raw.reference)
 
 
 def belief_screen(job, question, model, tokenizer, cfg, deadline, cache):
@@ -100,18 +103,29 @@ def belief_screen(job, question, model, tokenizer, cfg, deadline, cache):
 def decision_screen(job, question, model, tokenizer, cfg, deadline):
     state,_=recovery(job,question,model,tokenizer)
     device=state.tokens.device
-    seed=stable_seed(cfg["seed"],job["sample_id"])
+    seed=stable_seed(cfg["seed"]+job.get("reference_replicate",0),job["sample_id"])
+    stage=job.get("task","all")
+    if stage not in {"analytical_vjp","matched_discrete_mc","boundary_fidelity","precision_reference","residual_diagnostics"}:
+        stage="all"
     positions=state.masked.nonzero().flatten()[:cfg.get("decision_targets",1)]
     protect=torch.zeros_like(state.editable)
     protect[positions]=True
     f=ProfiledForward(model,batch=cfg["batch"],deadline=deadline,budget=cfg["budget"])
     result={name:[] for name in ("decision_moments","analytical_vjp_results","fixed_count_directional",
             "scalar_distribution_results","precision_audit","boundary_sweep","matched_mc_fidelity",
-            "residual_covariance","runtime_profile","failures","negative_controls")}
+            "residual_covariance","runtime_profile","failures","negative_controls","gradient_reuse")}
+    native_logits=f(state.tokens[None])[0]
     with math_backend(False):
         backbone=model.model.transformer
         total=len(backbone.blocks)
         depths=tuple(d for d in cfg.get("boundaries",[total-1]) if 0<=d<total)
+        if "boundary" in job:
+            depth=job["boundary"]
+            if depth>=total:
+                raise ValueError(f"Boundary {depth} is outside the fixed model")
+            depths=(depth,)
+        if stage in {"analytical_vjp","matched_discrete_mc"}:
+            depths=()
         captured_logits,anchor_hidden=f.capture(state.tokens[None],depths)
         logits=captured_logits[0]
         if not (state.masked&~protect).any():
@@ -121,24 +135,54 @@ def decision_screen(job, question, model, tokenizer, cfg, deadline):
         pool=cfg.get("lexical_reference_widths",[])
         if pool:
             cfg_laws.append(pool[job["diagnostic_index"]%len(pool)])
+        if stage in {"boundary_fidelity","precision_reference","residual_diagnostics"}:
+            cfg_laws=cfg_laws[:1]
+        size=job.get("competitor_count",cfg.get("competitors",[2])[job["diagnostic_index"]%len(cfg.get("competitors",[2]))])
+        required_vjp=(size-1)*len(positions)
+        if not required_vjp or not f.can_probe(1,vjp=required_vjp):
+            raise BudgetExceeded(f"Decision VJP requires {required_vjp} backwards and one model row")
+        before=f.record()
+        with f.derivatives(vjp=required_vjp,rows=1):
+            projection=margin_vjp(model,state,logits,positions,size=size,forward=f)
+        projected,_,a,b=projection
+        native=fixed_margins(native_logits,positions,a,b).flatten().float()
+        with f.derivatives(rows=1):
+            embed_logits=f.embeddings({"inputs_embeds":embedding[state.tokens][None],"use_cache":False},backs=0)[0]
+        embedded=fixed_margins(embed_logits,positions,a,b).flatten().float()
+        anchor_comparisons={"native_math_anchor_abs":float((native-projected.float()).abs().max()),
+                            "embedding_math_anchor_abs":float((embedded-projected.float()).abs().max())}
+        tolerance=float(cfg.get("anchor_tolerance",.15))
+        anchor_comparisons["anchor_consistent"]=all(x<=tolerance for x in anchor_comparisons.values())
+        projection_cost={key:f.record()[key]-before[key] for key in
+                   ("forward_rows","candidate_rows","vjp_count","vjp_wall_seconds","cuda_event_seconds","host_process_cpu_seconds")}
+        if not anchor_comparisons["anchor_consistent"]:
+            raise ValueError(f"Fixed-margin adapter/backend mismatch {anchor_comparisons}")
         for name in cfg_laws:
             local=state
             if name=="future_full_reference":
                 limited=protect.clone()
                 limited[(state.masked&~protect).nonzero().flatten()[:2]]=True
                 local=replace(state,editable=state.editable&limited)
-            law=make_proposal(local,logits,protect,proposal_settings(name,cfg.get("diagnostic_k",4)))
-            size=cfg.get("competitors",[2])[job["diagnostic_index"]%len(cfg.get("competitors",[2]))]
-            before=f.record()
-            with f.derivatives(vjp=(size-1)*len(positions),rows=1):
-                dm,grad,d,a,b=input_vjp(model,local,logits,positions,law,size=size,forward=f)
+            k=job.get("reference_k",cfg.get("diagnostic_k",4))
+            law=make_proposal(local,logits,protect,proposal_settings(name,k))
+            reused=name!=cfg_laws[0]
+            f.gradient_reuses+=int(reused)
+            dm,grad,d,a,b=apply_margin_vjp(model,local,law,projection)
             distance=dm.details()
-            deltas={key:f.record()[key]-before[key] for key in
-                    ("forward_rows","candidate_rows","vjp_count","vjp_wall_seconds","cuda_event_seconds","host_process_cpu_seconds")}
             distance.update({"method":name,"target_positions":positions.tolist(),"anchors":a.tolist(),
-                             "competitors":b.tolist(),"inclusion_law":law.rule,**deltas})
+                             "competitors":b.tolist(),"competitor_count":size,"inclusion_law":law.rule,
+                             "gradient_reused":reused,"required_vjp":required_vjp,**anchor_comparisons,
+                             "standalone_projection_cost":projection_cost,
+                             **{key:0 if reused else value for key,value in projection_cost.items()}})
+            if law.rule=="uniform_without_replacement":
+                audit=law.draw(rng(device,seed),count=2)
+                distance["law_draw_validated"]=bool((audit[:,law.active].ne(state.mask_id).sum(-1)==law.count).all()
+                    and audit[:,protect].eq(state.mask_id).all())
             result["decision_moments"].append(distance)
             result["analytical_vjp_results"].append(distance)
+            result["gradient_reuse"].append({"method":name,"reused":reused,
+                "source_law":cfg_laws[0],"avoided_vjp_count":required_vjp if reused else 0,
+                "anchors":a.tolist(),"competitors":b.tolist(),"targets":positions.tolist(),"backend":"math_sdpa"})
             if law.rule=="uniform_without_replacement":
                 result["fixed_count_directional"].append({**distance,"n":len(law.rates),"k":law.count})
             if law.config.lexical=="top_k":
@@ -148,8 +192,10 @@ def decision_screen(job, question, model, tokenizer, cfg, deadline):
                 mass=(scaled.gather(1,law.ids).logsumexp(-1)-scaled.logsumexp(-1)).exp()
                 distance["retained_lexical_mass_mean"]=float(mass.mean())
                 distance["lexical_normalization"]="temperature-scaled restricted support renormalization"
-            if not f.can_probe(cfg.get("diagnostic_k",4)):
+            if stage=="analytical_vjp":
                 continue
+            if not f.can_probe(k):
+                raise BudgetExceeded(f"Decision reference for {name} requires {k} candidate rows")
             discrete=law.draw(rng(device,seed))
             active_depths=depths if name==cfg_laws[0] else ()
             logits_draw,hidden=f.capture(discrete,active_depths,kind="candidate")
@@ -176,13 +222,20 @@ def decision_screen(job, question, model, tokenizer, cfg, deadline):
                 result["negative_controls"].append({"method":name,"control":ablation,
                     "mean_pairwise_flip":float(pred.mean()),"mean_noise_defined_flip":float(ref_flip.mean()),
                     "brier_against_empirical_pairwise_flip":float((pred-ref_flip).square().mean())})
-            for draws in cfg.get("scalar_k",[128,512,2048]):
+            for draws in cfg.get("scalar_k",[128,512,2048]) if stage in {"all","matched_discrete_mc"} else ():
                 scalar=scalar_draw(dm.anchor,d,law.probs,q,k=count,count=draws,generator=rng(device,seed))
                 gaussian=joint_gaussian(dm,draws,generator=rng(device,seed+1))
                 restricted=nonlinear.reshape(len(nonlinear),len(positions),-1).lt(0).any(-1)
                 original_top=logits[positions].argmax(-1)
                 result["scalar_distribution_results"].append({
-                    "method":name,"scalar_samples":draws,"margin_mean_mae":float((dm.mean-nonlinear.mean(0)).abs().mean()),
+                    "method":name,"scalar_samples":draws,"reference_k":len(nonlinear),"reference_seed":seed,
+                    "reference_law":law.rule,"reference_kind":"population_mc" if k>=16 else "matched_small_sample",
+                    "mean_mc_standard_error":(nonlinear.std(0,unbiased=True)/len(nonlinear)**.5).tolist(),
+                    "variance_split_half_gap":(nonlinear[::2].var(0,unbiased=False)
+                                               -nonlinear[1::2].var(0,unbiased=False)).abs().tolist(),
+                    "scalar_mean_mae":float((dm.mean-scalar.mean(0)).abs().mean()),
+                    "scalar_variance_error":_safe_fidelity(dm.variance,scalar.var(0,unbiased=False)),
+                    "margin_mean_mae":float((dm.mean-nonlinear.mean(0)).abs().mean()),
                     "scalar_pairwise_flip":scalar.lt(0).float().mean(0).tolist(),
                     "gaussian_pairwise_flip":est.tolist(),"nonlinear_pairwise_flip":ref_flip.tolist(),
                     "max_pairwise_risk":est.reshape(len(positions),-1).amax(-1).tolist(),
@@ -210,45 +263,54 @@ def decision_screen(job, question, model, tokenizer, cfg, deadline):
                     center=anchor_hidden[depth][0]
                     variance_input=hidden[depth].float().var(0,unbiased=False)
                     fn=suffix_function(backbone,depth,positions,head_delta)
-                    native=fn(center)
+                    native=f.partial(lambda:fn(center))
                     expected=fixed_margins(logits,positions,a,b).flatten().float()
                     match=float((native-expected).abs().max())
                     if match>float(cfg.get("anchor_tolerance",.15)):
                         raise ValueError(f"Suffix anchor mismatch {match}")
-                    for branch_center in ("anchor","candidate_mean"):
+                    for branch_center in ("anchor","candidate_mean") if stage in {"all","boundary_fidelity"} else ():
                         stat=matched_fidelity(fn,center,hidden[depth],center=branch_center,
-                                               randomized=4 if branch_center=="anchor" else 0,check=f.check_deadline)
+                                               randomized=4 if branch_center=="anchor" else 0,check=f.check_deadline,profile=f)
                         diag=_safe_fidelity(torch.tensor(stat["diagonal_variance"]),
                                             torch.tensor(stat["actual_variance"]))
                         entry={"boundary":depth,"center":branch_center,"method":name,"anchor_match_abs":match,
                                "wall_seconds":time.perf_counter()-started,"backend":"math_sdpa","diagonal":diag,**stat}
                         result["boundary_sweep"].append(entry)
                         result["matched_mc_fidelity"].append(entry)
-                    if depth>=total-cfg.get("fp32_max_suffix",0):
+                    if stage in {"all","precision_reference"} and depth>=total-cfg.get("fp32_max_suffix",0):
                         noise=torch.randn(hidden[depth].shape,device=device,generator=rng(device,seed))*variance_input.sqrt()
                         scales=cfg.get("scales",[.01,.03,.1])
-                        for dtype,tf32 in ((None,False),(torch.float32,False),(torch.float32,True)):
+                        modes=[("bf16",None,False),("fp32",torch.float32,False),("tf32",torch.float32,True)]
+                        if stage=="precision_reference":
+                            modes.append(("fp32_bf16_input",torch.float32,False))
+                        for mode,dtype,tf32 in modes:
+                            if job.get("precision_mode",mode)!=mode:
+                                continue
                             if dtype is None:
                                 fn_copy,ref=fn,center
                             else:
                                 fn_copy=suffix_function(backbone,depth,positions,head_delta,dtype=dtype)
                                 ref=center.float()
                             with math_backend(tf32):
-                                for row in precision_sweep(fn_copy,ref,noise,scales,check=f.check_deadline):
+                                for row in precision_sweep(fn_copy,ref,noise,scales,check=f.check_deadline,profile=f,
+                                        input_round_dtype=torch.bfloat16 if mode=="fp32_bf16_input" else None):
                                     result["precision_audit"].append({"boundary":depth,"tf32":tf32,"backend":"math_sdpa",
+                                          "precision_mode":mode,
                                           "weights":"stored BF16 values, converted where declared",**row})
                             del fn_copy
-                    if cfg.get("residual",True):
+                    if stage in {"all","residual_diagnostics"} and cfg.get("residual",True):
                         noise=hidden[depth].float()-hidden[depth].float().mean(0)
                         result["residual_covariance"].extend({"boundary":depth,**r}
-                            for r in residual_components(backbone.blocks[depth],center,noise))
+                            for r in residual_components(backbone.blocks[depth],center,noise,profile=f))
                 except (RuntimeError,ValueError,TimeoutError) as exc:
+                    if stage!="all":
+                        raise
                     result["failures"].append({"boundary":depth,"method":"suffix","reason":type(exc).__name__,"message":str(exc)})
                     if isinstance(exc,torch.OutOfMemoryError):
                         torch.cuda.empty_cache()
                     if isinstance(exc,TimeoutError):
                         break
-        if cfg.get("weighted_reference") and job["diagnostic_index"]<2 and f.can_probe(cfg.get("diagnostic_k",4)):
+        if stage=="all" and cfg.get("weighted_reference") and job["diagnostic_index"]<2 and f.can_probe(cfg.get("diagnostic_k",4)):
             try:
                 depth=total-1
                 weighted=make_proposal(state,logits,protect,proposal_settings("future_confidence_weighted",cfg.get("diagnostic_k",4)))
@@ -264,7 +326,7 @@ def decision_screen(job, question, model, tokenizer, cfg, deadline):
                 if getattr(model.model.config,"scale_logits",False):
                     delta*=model.model.config.d_model**-.5
                 fn=suffix_function(backbone,depth,positions,delta)
-                stats=matched_fidelity(fn,near[depth][0],sample_hidden[depth],check=f.check_deadline)
+                stats=matched_fidelity(fn,near[depth][0],sample_hidden[depth],check=f.check_deadline,profile=f)
                 result["matched_mc_fidelity"].append({"method":"weighted_empirical_factors","boundary":depth,
                                                           "center":"anchor",**stats})
             except (RuntimeError,ValueError,TimeoutError) as exc:

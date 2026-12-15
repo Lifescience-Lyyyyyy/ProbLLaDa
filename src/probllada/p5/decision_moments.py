@@ -188,10 +188,8 @@ def fixed_margins(logits,positions,anchors,rivals):
     return base-others
 
 
-def input_vjp(model, state, logits, positions, plan, *, size=2, anchors=None, forward=None, **model_kwargs):
+def margin_vjp(model, state, logits, positions, *, size=2, anchors=None, forward=None, **model_kwargs):
     """At most one additional primal model call. There are no candidate transformer calls."""
-    if plan.rule not in {"independent_bernoulli","uniform_without_replacement","deterministic_top"}:
-        raise ValueError("Use matched empirical factors for this proposal law")
     embedding=model.get_input_embeddings().weight.detach()
     current=embedding[state.tokens].detach()
     # Indices participate in autograd gathers and must not be inference tensors.
@@ -199,15 +197,33 @@ def input_vjp(model, state, logits, positions, plan, *, size=2, anchors=None, fo
         positions=positions.clone()
         a,b=competitors(logits,positions,size,anchors)
         a,b=a.clone(),b.clone()
+    actual=[]
     def fixed(x):
         extra={"inputs_embeds":x[None],"use_cache":False,**model_kwargs}
         output=(forward.embeddings(extra, backs=a.numel()*(size-1)) if forward is not None
                 else model(**extra).logits)
-        return fixed_margins(output[0],positions,a,b).flatten()
+        value=fixed_margins(output[0],positions,a,b).flatten()
+        actual.append(value.detach())
+        return value
     gradient=input_gradients(fixed,current,parameters=model.parameters())
+    anchor=fixed_margins(logits,positions,a,b).flatten()
+    if not torch.allclose(actual[0].float(),anchor.float(),atol=.15,rtol=.01):
+        raise ValueError("Input VJP fixed margin differs from its anchor forward")
+    return anchor,gradient,a,b
+
+
+def apply_margin_vjp(model,state,plan,projection):
+    if plan.rule not in {"independent_bernoulli","uniform_without_replacement","deterministic_top"}:
+        raise ValueError("Use matched empirical factors for this proposal law")
+    anchor,gradient,a,b=projection
+    embedding=model.get_input_embeddings().weight.detach()
     # Only active inputs may be modified for protected completion.
     d=lexical_directions(gradient,embedding,plan.active,plan.ids,state.tokens)
-    anchor=fixed_margins(logits,positions,a,b).flatten()
     fixed_count=plan.count if plan.rule=="uniform_without_replacement" else None
     result=moments(anchor,d,plan.probs,plan.rates,k=fixed_count)
     return result,gradient,d,a,b
+
+
+def input_vjp(model, state, logits, positions, plan, *, size=2, anchors=None, forward=None, **model_kwargs):
+    projection=margin_vjp(model,state,logits,positions,size=size,anchors=anchors,forward=forward,**model_kwargs)
+    return apply_margin_vjp(model,state,plan,projection)

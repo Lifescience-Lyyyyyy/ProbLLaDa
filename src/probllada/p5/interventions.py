@@ -1,6 +1,7 @@
 """Equal-budget intervention branches and covariance-supported latent proposals."""
 
 import statistics
+import hashlib
 from collections import Counter, defaultdict
 
 import torch
@@ -9,6 +10,7 @@ from probllada.p2fix.generation import arithmetic_checks
 from probllada.p4.covariance import pass_at_k
 from probllada.p4.generation import generate, select
 from probllada.p4.probes import layout, rng
+from probllada.p4.scheduler import digest
 
 from .answer_extraction import extract
 from .decision_moments import gaussian_flip, input_vjp
@@ -146,6 +148,54 @@ def perturbations(center,factors,gradient,rms,*,generator):
             (("positive",plus),("negative",-plus),("covariance",cov),("isotropic",iso))}
 
 
+def tensor_hash(value):
+    value=value.detach().contiguous().cpu()
+    return hashlib.sha256(value.view(torch.uint8).numpy().tobytes()).hexdigest()
+
+
+def latent_direction(method,factors,grad,rank,rms,*,generator):
+    """Construct one candidate before the cast and deduplication step."""
+    flat=factors.flatten(1)
+    coeff=torch.randn(len(factors),device=factors.device,generator=generator,dtype=factors.dtype)
+    signed=1 if rank%2==0 else -1
+    if method=="isotropic":
+        direction=torch.randn_like(grad) if generator is None else torch.randn(
+            grad.shape,device=grad.device,dtype=grad.dtype,generator=generator)
+    elif method=="gradient_directed":
+        direction=grad
+    elif method=="diagonal_directed":
+        direction=factors.square().sum(0)*grad
+    elif method in {"covariance","jvp_covariance"}:
+        direction=(coeff@flat).reshape_as(grad)
+    elif method=="shuffled_directed":
+        indices=torch.randperm(flat.shape[1],device=flat.device,generator=generator)
+        # Permuting coordinates preserves the factor covariance spectrum.
+        direction=covariance_direction(flat[:,indices].reshape_as(factors),grad,1.)
+    elif method=="orthogonal_directed":
+        projected=flat@grad.flatten()
+        length=projected.norm()
+        if float(length)==0:
+            return torch.zeros_like(grad)
+        unit=projected/length
+        orthogonal=coeff-unit*torch.dot(coeff,unit)
+        # In rank one the orthogonal component vanishes in the propagated space.
+        direction=((signed*unit+orthogonal)@flat).reshape_as(grad)
+    else:
+        if method not in {"structured_directed","signed_radius","multi_competitor"}:
+            raise ValueError(f"Unknown latent method {method}")
+        direction=covariance_direction(factors,grad,1.)
+    return matched_rms(direction*(signed if method in {
+        "gradient_directed","diagonal_directed","shuffled_directed","structured_directed","signed_radius","multi_competitor"
+    } else 1),rms)
+
+
+def candidate_signature(anchor_hash,boundary,margin,competitor,direction,signed_radius,noise_seed,temperature,seed):
+    return {"anchor_hash":anchor_hash,"boundary":boundary,"target_margin":margin,"competitor_id":competitor,
+            "direction_hash":tensor_hash(direction),"signed_radius":signed_radius,"noise_seed":noise_seed,
+            "continuation_temperature":temperature,"continuation_seed":seed,
+            "evaluation_key":digest([anchor_hash,boundary,tensor_hash(direction),temperature,seed if temperature else None])}
+
+
 def confidence_score(result):
     values=[]
     for r in result.trace:
@@ -185,10 +235,12 @@ def diversity(rows):
         methods.append("future_support")
     measured_rms=[r["perturbation_rms"] for r in rows if "perturbation_rms" in r]
     return {"candidates":count,"correct_candidates":correct,
+            "candidate_accuracy":correct/count,
             **{f"pass_at_{k}":pass_at_k(count,correct,k) for k in (1,4,8) if k<=count},
             **{f"{name}_selected_correct":rows[choose(sanitized,name)]["correct"]
                for name in methods},
             "unique_answers":len({r["answer"] for r in rows if r["answer"] is not None}),
+            "unique_generated_texts":len({r["text"] for r in rows}),
             "unique_correct_texts":len({r["text"] for r in rows if r["correct"]}),
             "mean_perturbation_rms":statistics.mean(measured_rms) if measured_rms else None,
             "sum_forward_rows":sum(r["forward_rows"] for r in rows),

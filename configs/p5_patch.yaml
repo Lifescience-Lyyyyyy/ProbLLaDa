@@ -1,0 +1,14 @@
+{
+  "belief_screen": {"base":"core","split":"exploration","questions":64,"state_per_question":3,"targets":24,"protected_group":6,"boost_strata":["numerical","operator","reasoning","final_answer","confidence_ge_0.99","low_margin","near_commitment","early","middle","late"],"screen":["future_random","future_confidence_weighted"],"stochastic_k":[4,8]},
+  "trajectory_belief": {"base":"core","split":"exploration","questions":32,"state_per_question":3,"targets":24,"protected_group":6,"screen":["future_random","future_confidence_weighted"],"stochastic_k":[4]},
+  "math_local": {"base":"core","split":"diagnostic","questions":4,"boundaries":[31,30,28,24,16,8,0]},
+  "math_embedding": {"base":"core","split":"diagnostic","questions":8,"reference_k":32},
+  "math_precision": {"base":"core","split":"diagnostic","questions":4,"boundaries":[31,30,28]},
+  "generation_lowstep": {"base":"pilot","split":"exploration","questions":32,"schedules":["lowstep_16","standard_efficient","standard","lowstep_128"],"fixed_ablation":true},
+  "generation": {"base":"pilot","split":"exploration","questions":64,"schedules":["lowstep_16","standard_efficient","standard"],"fixed_ablation":true},
+  "intervention_paired": {"base":"intervention","split":"diagnostic","questions":32},
+  "confirmation_belief": {"base":"belief_screen","split":"confirmation","questions":64},
+  "confirmation_math": {"base":"math_embedding","split":"confirmation","questions":64},
+  "confirmation_generation": {"base":"generation","split":"confirmation","questions":64},
+  "confirmation_diversification": {"base":"diversification","split":"confirmation","questions":64}
+}

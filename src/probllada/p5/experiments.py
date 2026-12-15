@@ -6,21 +6,21 @@ import torch
 
 from probllada.llada import official_generate, prompt_ids
 from probllada.p2fix.data import stable_seed
-from probllada.p2fix.probes import forward_hidden
-from probllada.p2fix.propagation import propagate, trace
-from probllada.p4.covariance import directional, input_gradients, moments as embedding_moments
+from probllada.p4.covariance import directional, input_gradients
 from probllada.p4.generation import Schedule, generate, initial_tokens, select
 from probllada.p4.probes import layout, rng
 
-from .answer_extraction import VERSION, answer_protocols, score
+from .answer_extraction import score
+from .answer_v2 import VERSION, protocols, reference as gsm8k_reference
 from .controller import ProfiledForward, policy
 from .decision_moments import gaussian_flip, input_vjp
 from .diagnostics import proposal_settings
 from .future_belief import make_proposal, protected_probe
-from .interventions import (choose, committed_scores, confidence_score, diversity, match_swaps,
-                            matched_rms, perturbations, remask_positions, swap_branches)
+from .interventions import (candidate_signature, choose, committed_scores, confidence_score, diversity,
+                            latent_direction, match_swaps, remask_positions, swap_branches, tensor_hash)
 from .precision_reference import math_backend, suffix_function
 from .protocol import prompt
+from .validation import controller_class
 
 
 def output_record(result,question,tokenizer,model,schedule):
@@ -28,21 +28,24 @@ def output_record(result,question,tokenizer,model,schedule):
     stop={model.config.eos_token_id,tokenizer.convert_tokens_to_ids("<|eot_id|>")}
     first_eos=next((i for i,word in enumerate(ids) if word in stop),None)
     text=tokenizer.decode(ids[:first_eos],skip_special_tokens=True)
-    outputs=answer_protocols(text,truncated=first_eos is None)
-    reference=answer_protocols(question["answer"])["E2"].answer
-    if reference is None:
-        reference=answer_protocols(question["answer"],truncated=False)["E1"].answer
-    if reference is None:
-        raise ValueError("Pinned reference has no numerical conclusion")
+    outputs,conflicts=protocols(text,truncated=first_eos is None)
+    label=gsm8k_reference(question["answer"])
+    reference=label["canonical_reference"]
+    if not label["reference_valid"]:
+        raise ValueError("Pinned GSM8K reference lacks a valid final marker")
     parsed=outputs["E3"]
     lines=text.rstrip().splitlines()
-    return {"text":text,"generated_ids":ids,"reference_answer":reference,"answer":parsed.answer,
+    return {"text":text,"generated_ids":ids,"reference_answer":reference,"answer":parsed.answer,**label,
+            "earlier_answer_conflict":conflicts["E3"],"answer_source_span":parsed.source_span,
+            "answer_rule":parsed.extraction_rule,
             "correct":score(parsed,reference),"parse_status":parsed.status,"format_compliant":
             bool(lines and lines[-1].strip().startswith("#### ") and parsed.answer is not None),
             "legacy_correct":score(outputs["E4"],reference),"extractor":VERSION,
             "first_eos":first_eos,"actual_length":len(ids) if first_eos is None else first_eos,
             "truncated":first_eos is None,"mask_residual":ids.count(model.config.mask_token_id),
-            "confidence":confidence_score(result),"wall_seconds":result.wall_seconds,**result.accounting}
+            "confidence":confidence_score(result),"wall_seconds":result.wall_seconds,
+            "deployment_wall_seconds":result.wall_seconds+result.accounting["cache_reused_wall_seconds"],
+            **result.accounting}
 
 
 def masked_support(tokens,positions,mask,forward):
@@ -76,7 +79,8 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
 
     baseline=generate(forward(),tokens,schedule,mask,seed=seed)
     primary=record("confidence",baseline)
-    if job["profile"]=="smoke":
+    task=job.get("task","generation")
+    if job["profile"]=="smoke" and task=="generation":
         with torch.no_grad():
             checked=official_generate()(model,prefix[None],steps=schedule.steps,gen_length=schedule.length,
                                         block_length=schedule.block,temperature=0.,cfg_scale=0.,mask_id=mask)
@@ -86,26 +90,31 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
         null=generate(forward(),tokens,schedule,mask,seed=seed,policy=zero)
         if not torch.equal(null.tokens,baseline.tokens) or null.accounting["probe_rows"]:
             raise RuntimeError("P5 controller zero-coefficient equivalence failed")
-        result["controller_results"].append({"method":"smoke_hard_gates","official_equivalent":True,"zero_equivalent":True})
-    if job["profile"] in {"smoke","pilot","confirmation"}:
+        result["controller_results"].append({"method":"smoke_hard_gates","official_equivalent":True,"zero_equivalent":True,
+            "prompt_immutable":torch.equal(baseline.tokens[:len(prefix)],prefix),
+            "no_residual_masks":primary["mask_residual"]==0,"finite":bool(torch.isfinite(torch.tensor(primary["confidence"])))})
+    if task=="generation":
         for name in cfg.get("baselines",[]):
             record(name,generate(forward(),tokens,schedule,mask,seed=seed,strategy=name))
         if cfg.get("longer_baseline") and schedule.steps*2<=schedule.length:
             more=Schedule(schedule.prompt_length,schedule.length,schedule.steps*2,schedule.block)
             record("confidence_more_steps",generate(forward(),tokens,more,mask,seed=seed),schedule_used=more)
         replay_rows=None
-        for spec in cfg.get("controllers",[]):
+        for spec in cfg.get("controllers",[]) if schedule.steps!=128 or schedule.length!=256 else ():
             name=spec["name"]
-            if spec.get("requires_math") and not cfg.get("math_verified"):
-                result["failures"].append({"method":name,"state":"pending","reason":"matching real-model mathematics gate not passed"})
+            required=controller_class(spec)
+            if (job["profile"]!="smoke" or spec["mode"]=="risk") and not cfg.get(
+                    "eligibility",{}).get(required,{}).get("eligible",False):
+                result["failures"].append({"method":name,"state":"skipped_gate","required":required})
                 continue
             ctrl=policy(spec,mask,len(prefix),eos_ids,proposal_settings(spec["proposal"],spec.get("k",4)),seed,
-                        cache=None)
+                        cache=cache,schedule=schedule)
             try:
                 generated=generate(forward(),tokens,schedule,mask,seed=seed,policy=ctrl,
                                    strategy=spec.get("base","confidence"))
-            except (RuntimeError, ValueError) as exc:
-                result["failures"].append({"method":name,"reason":type(exc).__name__,"message":str(exc)})
+            except (RuntimeError, ValueError, TimeoutError) as exc:
+                result["failures"].append({"method":name,"reason":type(exc).__name__,"message":str(exc),
+                                           "state":"skipped_budget" if isinstance(exc,TimeoutError) else "failed"})
                 if isinstance(exc,torch.OutOfMemoryError):
                     torch.cuda.empty_cache()
                 if isinstance(exc,TimeoutError):
@@ -117,7 +126,12 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
                 "reorders":sum(r.get("reordered",False) for r in events),
                 "no_op":sum(not r.get("reordered",False) for r in events),
                 "candidate_groups":sum(r.get("candidate_groups",0) for r in events),
-                "candidates":sum(r.get("candidate_count",0) for r in events),**generated.accounting})
+                "candidates":sum(r.get("candidate_count",0) for r in events),
+                "probe_validated":any(r.get("candidate_count",0) for r in events) and
+                    all(r.get("target_protected") and r.get("status")!="nonfinite"
+                        for r in events if r.get("candidate_count",0)),
+                "variance_controls_active":sum(r.get("variance_control_nontrivial",False) for r in events),
+                **generated.accounting})
             if replay_rows is None:
                 replay_rows=generated.accounting["probe_rows"]
         if cfg.get("replay") and replay_rows:
@@ -133,9 +147,11 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
                 r=generate(forward(),tokens,schedule,mask,seed=stable_seed(seed,k),temperature=.5)
                 ordinary.append(record("ordinary_temperature",r,candidate=k,temperature=.5))
             result["diversification_results"].append({"method":"ordinary_temperature",**diversity(ordinary)})
-    if job["profile"]=="intervention":
+    if task=="intervention":
         interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward,record,result)
-    if job["profile"]=="diversification":
+    if task=="intervention_paired":
+        paired_interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward,record,result)
+    if task=="diversification":
         latent(job,cfg,model,tokenizer,schedule,baseline,seed,forward,record,result)
     return result
 
@@ -288,9 +304,80 @@ def interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward
                for criterion in ("confidence","majority","verifier","future_support")}})
 
 
+def paired_interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward,record,result):
+    mask=model.config.mask_token_id
+    step=max(1,(schedule.steps//(schedule.length//schedule.block))//2)
+    x=baseline.states[step]
+    shared=forward()
+    logits=shared(x[None],kind="probe")[0]
+    confidence=logits.float().softmax(-1).amax(-1)
+    margin=-logits.float().topk(2).values.diff().flatten()
+    left,right=schedule.block_bounds(step)
+    local,committed=remask_positions(x,mask,schedule.prompt_length,(left,right),special_ids=tokenizer.all_special_ids)
+    eligible=local.masked.clone()
+    eligible[:left]=False
+    eligible[right:]=False
+    count=schedule.counts()[step]
+    targets=eligible.nonzero().flatten()
+    near=targets[confidence[targets].argsort(descending=True)][:count]
+    methods={"random":torch.rand(confidence.shape,device=x.device,generator=rng(x.device,seed)),
+             "confidence":-confidence,"margin":-margin}
+    probed=near[-min(8,len(near)):]
+    common_pool=torch.zeros_like(eligible)
+    common_pool[probed]=True
+    methods={name:score.masked_fill(~common_pool,-torch.inf) for name,score in methods.items()}
+    belief,info=protected_probe(local,logits,probed,proposal_settings("future_random"),shared,
+                                generator=rng(x.device,seed),block=(left,right))
+    if belief is not None:
+        for readout in ("future_flip","future_anchor_risk","adaptation_value"):
+            # Restrict the scored strategies to the same probed near-threshold commitments.
+            values=torch.full_like(confidence,-1.)
+            values[probed]=belief[readout]
+            methods[readout]=values
+    risk_eligible=cfg.get("eligibility",{}).get("fixed_count:future_fixed_count",{}).get("eligible")
+    if risk_eligible and len(probed) and shared.can_probe(1,vjp=len(probed)):
+        protect=torch.zeros_like(eligible)
+        protect[probed]=True
+        law=make_proposal(local,logits,protect,proposal_settings("future_fixed_count"))
+        if law.active.any():
+            with math_backend(),shared.derivatives(vjp=len(probed),rows=1):
+                dm,*_=input_vjp(model,local,logits,probed,law,forward=shared)
+            risk=torch.full_like(confidence,-1.)
+            risk[probed]=gaussian_flip(dm.mean,dm.variance)
+            methods["directional_risk"]=risk
+    data=result.setdefault("intervention_paired_results",[])
+    for method,risk in methods.items():
+        swap=match_swaps(x,schedule,step,mask,confidence,risk=risk,matching=margin,count=2)
+        if not swap:
+            result["failures"].append({"method":method,"state":"skipped_infeasible","reason":"no matched swap"})
+            continue
+        first,second,meta=swap_branches(forward,x,schedule,step,mask,swap,delay=2,seed=seed)
+        a=record("commit_now",first,selector=method)
+        b=record("defer",second,selector=method)
+        changed=int(first.tokens.ne(second.tokens).sum())
+        comparable=a["answer"] is not None and b["answer"] is not None
+        row={"method":method,"step":step,**meta,"output_token_changes":changed,
+             "numerical_answer_changed":a["answer"]!=b["answer"] if comparable else None,
+             "format_only_change":bool(changed and comparable and a["answer"]==b["answer"]
+                                       and a["format_compliant"]!=b["format_compliant"]),
+             "baseline_correct":a["correct"],"method_correct":b["correct"],
+             "beneficial":not a["correct"] and b["correct"],"harmful":a["correct"] and not b["correct"],
+             "utility":int(b["correct"])-int(a["correct"]),"selector_score":float(risk[swap[0]].mean()),
+             "probe":info,"shared_cost":shared.record(),"commit_cost":first.accounting,"defer_cost":second.accounting}
+        data.append(row)
+        result["intervention_susceptibility"].append(row)
+    if job["profile"]=="smoke" and len(committed):
+        targets=committed[:1]
+        alt=generate(forward(),x,schedule,mask,start=step,seed=seed,remask=targets)
+        remasked=record("remask_smoke",alt)
+        result["remasking_results"].append({"method":"one_token_smoke","positions":targets.tolist(),
+            "old_ids":x[targets].tolist(),"new_ids":alt.tokens[targets].tolist(),"mask_residual":remasked["mask_residual"],
+            "continuation_cost":alt.accounting})
+
+
 def latent(job,cfg,model,tokenizer,schedule,baseline,seed,forward,record,result):
     mask=model.config.mask_token_id
-    step=schedule.steps//2
+    step=max(1,(schedule.steps//(schedule.length//schedule.block))//2)
     current=baseline.states[step]
     left,right=schedule.block_bounds(step)
     state=layout(current,mask,prompt=torch.arange(len(current),device=current.device)<schedule.prompt_length,
@@ -298,41 +385,50 @@ def latent(job,cfg,model,tokenizer,schedule,baseline,seed,forward,record,result)
     targets=state.masked.nonzero().flatten()
     targets=targets[(targets>=left)&(targets<right)][:1]
     if not len(targets):
+        result["failures"].append({"method":"latent","state":"skipped_infeasible","reason":"no target in current block"})
         return
     backbone=model.model.transformer
     depth=len(backbone.blocks)-1
     block=backbone.blocks[depth]
-    logits,anchor=forward_hidden(model,current[None],(depth,))
+    anchor_cost=forward()
+    logits,anchor=anchor_cost.capture(current[None],(depth,))
     center=anchor[depth][0]
     protect=torch.zeros_like(state.editable)
     protect[targets]=True
     law=make_proposal(state,logits[0],protect,proposal_settings("future_lexical_cold"))
     if not law.active.any():
+        result["failures"].append({"method":"latent","state":"skipped_infeasible","reason":"no covariance context"})
         return
+    k=2 if job["profile"]=="smoke" else cfg.get("candidates",4)
     gen=rng(current.device,seed)
-    sampled=law.draw(gen,count=cfg.get("candidates",4))
-    _,sample_hidden=forward_hidden(model,sampled,(depth,))
+    sampled=law.draw(gen,count=k)
+    factor_cost=forward()
+    _,sample_hidden=factor_cost.capture(sampled,(depth,),kind="candidate")
     values=sample_hidden[depth].float()
     factors=(values-values.mean(0))/len(values)**.5
-    ids=logits[0,targets].topk(2).indices
+    ids=logits[0,targets].topk(4).indices
     head=model.get_output_embeddings().weight.detach()
-    head_diff=(head[ids[:,0]]-head[ids[:,1]]).float()[:,None]
+    head_diff=(head[ids[:,0]][:,None]-head[ids[:,1:]]).float()
+    if getattr(model.model.config,"scale_logits",False):
+        head_diff*=model.model.config.d_model**-.5
+    fn=suffix_function(backbone,depth,targets,head_diff)
+    gradient_cost=forward()
     with math_backend():
-        grad=input_gradients(suffix_function(backbone,depth,targets,head_diff),center)[0].float()
-    native=trace(model,current)
-    embedding=model.get_input_embeddings().weight.detach()
-    initial=embedding_moments(law,embedding)
-    q=initial.lexical.square().sum(-2)
-    c=initial.completion.square()
-    diag={name:propagate(native,0,value[None],"p3",stop=depth)[0][0].clamp_min(0)
-          for name,value in (("future_lexical",q),("future_completion",c),("total_covariance",q+c))}
-    original=make_proposal(state,logits[0],protect,proposal_settings("corrected_original")).draw(gen,count=len(sampled))
-    start=min(8,depth)
-    _,original_hidden=forward_hidden(model,original,(start,))
-    diag["probformer_diagonal"]=propagate(native,start,original_hidden[start].float().var(0,unbiased=False)[None],
-                                         "p0",stop=depth)[0][0].clamp_min(0)
-    try:
-        base_embed=embedding[current]
+        observed=gradient_cost.partial(lambda:fn(center))
+        expected=logits[0,targets].gather(-1,ids[:,:1])-logits[0,targets].gather(-1,ids[:,1:])
+        if not torch.allclose(observed.float(),expected.flatten().float(),atol=.15,rtol=.01):
+            raise ValueError("Latent margin does not match native anchor")
+        grad=gradient_cost.partial(lambda:input_gradients(fn,center),vjp=3).float()
+    methods=cfg.get("latent_methods",[]) or ["isotropic","structured_directed"]
+    if job["profile"]!="smoke":
+        methods=["temperature","temperature_full","isotropic","gradient_directed","diagonal_directed","covariance",
+                 "structured_directed","shuffled_directed","jvp_covariance","signed_radius","orthogonal_directed","multi_competitor"]
+    if cfg.get("frozen_latent_methods"):
+        methods=cfg["frozen_latent_methods"]
+    tangent=None
+    tangent_cost=forward()
+    if "jvp_covariance" in methods:
+        embedding=model.get_input_embeddings().weight.detach()
         vectors=embedding[sampled].float()
         vectors=(vectors-vectors.mean(0))/len(vectors)**.5
         def capture(x):
@@ -343,61 +439,114 @@ def latent(job,cfg,model,tokenizer,schedule,baseline,seed,forward,record,result)
             finally:
                 handle.remove()
             return observed[0][0]
-        with math_backend():
-            tangent=torch.stack([directional(capture,base_embed,v).float() for v in vectors])
-    except (RuntimeError,NotImplementedError) as exc:
-        tangent=None
-        result["failures"].append({"method":"jvp_covariance","reason":type(exc).__name__,"message":str(exc)})
-        if isinstance(exc,torch.OutOfMemoryError):
-            torch.cuda.empty_cache()
-    setup={"scope":"shared_offline_latent_reference","forward_rows":2+len(sampled)+len(original),
-           "vjp_count":1,"jvp_count":0 if tangent is None else len(tangent)}
-    result["runtime_profile"].append({"method":"latent_setup",**setup})
-    methods=cfg.get("latent_methods",["temperature","isotropic","covariance","positive","negative"])
+        try:
+            with math_backend():
+                tangent_rows=[]
+                for v in vectors:
+                    with tangent_cost.derivatives(jvp=1,rows=1):
+                        tangent_rows.append(directional(capture,embedding[current],v).float())
+                tangent=torch.stack(tangent_rows)
+        except (RuntimeError,NotImplementedError) as exc:
+            result["failures"].append({"method":"jvp_covariance","state":"completed_with_warnings",
+                                       "reason":type(exc).__name__,"message":str(exc)})
+            if isinstance(exc,torch.OutOfMemoryError):
+                torch.cuda.empty_cache()
+    anchor_hash=tensor_hash(current)
+    all_signatures=result.setdefault("latent_candidate_signatures",[])
+    duplicates=result.setdefault("latent_duplicate_audit",[])
+    notes=result.setdefault("diversification_compute_matched",[])
+    rms_grid=(.01,.03,.1)
+    radius_mode=job["profile"]=="confirmation_diversification" or (
+        job["profile"]!="smoke" and job["diagnostic_index"]%2==0)
+    radius_offset=(job["diagnostic_index"]//2)%2
     for method in methods:
         if method=="jvp_covariance" and tangent is None:
             continue
+        if (job["profile"]!="smoke" and method in {"structured_directed","signed_radius","orthogonal_directed","multi_competitor"}
+            and not cfg.get("eligibility",{}).get("directional_latent",{}).get("eligible")):
+            result["failures"].append({"method":method,"state":"skipped_gate","required":"directional_latent"})
+            continue
         candidates=[]
-        for j in range(cfg.get("candidates",4)):
-            candidate_seed=stable_seed(seed,j)
-            gen=rng(current.device,candidate_seed)
-            rms=cfg.get("rms",.03)
+        seen=set()
+        perturbations_used=set()
+        ordinary=method in {"temperature","temperature_full"}
+        for j in range(k):
+            seed_j=stable_seed(seed,j)
+            radius=(rms_grid[(radius_offset+j//2)%len(rms_grid)]
+                    if radius_mode or method=="signed_radius" else cfg.get("rms",.03))
+            competitor=j%len(grad) if method=="multi_competitor" else 0
+            delta=torch.zeros_like(center) if ordinary else latent_direction(
+                method,tangent if method=="jvp_covariance" else factors,grad[competitor],j,radius,
+                generator=rng(current.device,seed_j))
+            actual=(center+delta.to(center)).float()-center.float()
+            temperature=.5 if ordinary else 0.
+            sig=candidate_signature(anchor_hash,depth,float(expected.flatten()[competitor]),int(ids[0,competitor+1]),
+                                    actual,radius if j%2==0 else -radius,seed_j,temperature,seed_j)
+            duplicate=sig["evaluation_key"] in seen
+            all_signatures.append({"method":method,"candidate":j,**sig,"duplicate":duplicate,
+                   "intended_rms":float(delta.float().square().mean().sqrt()),
+                   "post_cast_rms":float(actual.square().mean().sqrt()),"vanished_fraction":float(actual.eq(0).float().mean()),
+                   "relative_hidden_rms":float(actual.norm()/center.float().norm().clamp_min(1e-12))})
+            if duplicate:
+                continue
+            seen.add(sig["evaluation_key"])
+            perturbations_used.add(sig["direction_hash"])
             accounting=forward()
-            if method=="temperature":
-                delta=torch.zeros_like(center)
-            elif method in diag:
-                delta=matched_rms(torch.randn(center.shape,device=current.device,generator=gen)*diag[method].sqrt(),rms)
-            else:
-                used="covariance" if method=="jvp_covariance" else method
-                delta=perturbations(center,tangent if method=="jvp_covariance" else factors,grad,rms,generator=gen)[used]
             handle=None
-            if method!="temperature":
-                def inject(module,args):
+            if not ordinary:
+                def inject(_module,args):
+                    nonlocal handle
+                    handle.remove()
+                    handle=None
                     return (args[0]+delta.to(args[0]),*args[1:])
                 handle=block.register_forward_pre_hook(inject)
-            class FirstStep:
-                device=model.device
-                def __call__(self,*args,**kwargs):
-                    nonlocal handle
-                    try:
-                        return model(*args,**kwargs)
-                    finally:
-                        if handle is not None:
-                            handle.remove()
-                            handle=None
-            accounting.model=FirstStep()
             try:
-                generated=generate(accounting,current,schedule,mask,start=step,seed=candidate_seed,
-                                   temperature=.5 if method=="temperature" else 0.)
+                start=0 if method=="temperature_full" else step
+                generated=generate(accounting,baseline.states[0] if start==0 else current,schedule,mask,
+                                   start=start,seed=seed_j,temperature=temperature)
             finally:
                 if handle is not None:
                     handle.remove()
-            actual=(center+delta.to(center)).float()-center.float()
-            row=record(f"latent_{method}",generated,candidate=j,temperature=.5 if method=="temperature" else 0.,
-                       perturbation_rms=actual.square().mean().sqrt().item())
+            row=record(f"latent_{method}",generated,candidate=j,temperature=temperature,
+                       perturbation_rms=float(actual.square().mean().sqrt()))
+            if not ordinary:
+                with math_backend():
+                    margin=accounting.partial(lambda:fn((center+delta.to(center))))[competitor]
+                all_signatures[-1]["post_cast_margin_change"]=float(margin-observed[competitor])
             measuring=forward()
             row["future_support"]=masked_support(generated.tokens,targets,mask,measuring)
             row["selection_forward_rows"]=measuring.rows
             row["selection_seconds"]=measuring.probe_seconds
             candidates.append(row)
-        result["diversification_results"].append({"method":method,"boundary":depth,"shared_cost":setup,**diversity(candidates)})
+        audit={"method":method,"requested_candidates":k,"evaluated_candidates":len(candidates),
+               "distinct_perturbations":len(perturbations_used),"distinct_outputs":len({r["text"] for r in candidates}),
+               "duplicate_rate":1-len(candidates)/k}
+        duplicates.append(audit)
+        if not candidates:
+            continue
+        setup=[] if ordinary else [anchor_cost.record()]
+        if method in {"diagonal_directed","covariance","structured_directed","shuffled_directed",
+                      "signed_radius","orthogonal_directed","multi_competitor","jvp_covariance"}:
+            setup.append(factor_cost.record())
+        if method not in {"temperature","temperature_full","isotropic","covariance","jvp_covariance"}:
+            setup.append(gradient_cost.record())
+        if method=="jvp_covariance":
+            setup.append(tangent_cost.record())
+        summary=diversity(candidates)
+        token_pairs=[sum(x!=y for x,y in zip(a["generated_ids"],b["generated_ids"],strict=True))
+                     for i,a in enumerate(candidates) for b in candidates[:i]]
+        prefix_rows=0 if method=="temperature_full" else step
+        prefix_wall=sum(r["step_wall_seconds"] for r in baseline.trace[:prefix_rows])
+        costs={"deployment_forward_rows":prefix_rows+summary["sum_forward_rows"]+summary["selection_forward_rows"]
+               +sum(s["forward_rows"] for s in setup),"shared_prefix_rows":prefix_rows,
+               "deployment_wall_seconds":prefix_wall+summary["total_wall_seconds"]+summary["selection_seconds"]
+               +sum(s["synchronized_forward_seconds"]+s["partial_suffix_wall_seconds"]
+                    + (s["jvp_wall_seconds"] if s["native_forward_rows"] else 0) for s in setup),
+               "gradient_calls":sum(s["vjp_count"] for s in setup),"jvp_calls":sum(s["jvp_count"] for s in setup)}
+        report={**audit,"boundary":depth,"radius_mode":"sweep" if radius_mode or method=="signed_radius" else "matched_rms",
+                "mean_pairwise_token_changes":sum(token_pairs)/len(token_pairs) if token_pairs else None,
+                **summary,**costs}
+        notes.append(report)
+        result["diversification_results"].append(report)
+    for label,measured in (("anchor",anchor_cost),("factors",factor_cost),("gradient",gradient_cost),("tangent",tangent_cost)):
+        result["runtime_profile"].append({"method":f"latent_{label}","scope":"shared_offline_diagnostic",**measured.record()})
