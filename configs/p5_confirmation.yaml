@@ -1,0 +1,25 @@
+{
+  "seed": 55071,
+  "batch": 4,
+  "job_timeout_seconds": 600,
+  "prompt": "numerical_final_line",
+  "budget": {
+    "extra_forward_rows": 112,
+    "extra_model_calls": 80,
+    "extra_vjp_count": 20,
+    "extra_jvp_count": 128,
+    "extra_wall_seconds": 30
+  },
+  "questions": 256,
+  "schedules": [
+    "standard"
+  ],
+  "baselines": [
+    "margin",
+    "entropy"
+  ],
+  "longer_baseline": true,
+  "replay": true,
+  "ordinary_candidates": 4,
+  "controllers": []
+}

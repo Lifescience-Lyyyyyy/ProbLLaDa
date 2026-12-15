@@ -40,3 +40,13 @@ bash scripts/run_p4.sh --profile smoke --plan
 ```
 
 GPU 验证的顺序、预算和当前状态见 [P4 CPU 验收](docs/P4_CPU_READY.md) 和 [P4 实验计划](docs/P4_EXPERIMENT_PLAN.md)。
+
+## P5 无卡准备
+
+```bash
+bash scripts/prepare_p5_cpu.sh
+bash scripts/run_p5_cpu_tests.sh
+bash scripts/run_p5.sh --profile smoke --plan
+```
+
+历史重评分的入口为 `bash scripts/run_p5_rescore.sh`，需要本地 P3/P4 归档。环境、复验结果和 GPU 启动命令见 [P5 CPU 验收](docs/P5_CPU_READY.md)。候选分布、干预和确认门槛见 [P5 数学说明](docs/P5_MATHEMATICAL_SPEC.md)、[协议审计](docs/P5_PROTOCOL_AUDIT.md) 和 [实验计划](docs/P5_EXPERIMENT_PLAN.md)。

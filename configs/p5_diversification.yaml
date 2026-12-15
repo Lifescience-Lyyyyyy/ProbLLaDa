@@ -1,0 +1,31 @@
+{
+  "seed": 55071,
+  "batch": 4,
+  "job_timeout_seconds": 600,
+  "prompt": "numerical_final_line",
+  "budget": {
+    "extra_forward_rows": 112,
+    "extra_model_calls": 80,
+    "extra_vjp_count": 20,
+    "extra_jvp_count": 128,
+    "extra_wall_seconds": 30
+  },
+  "questions": 32,
+  "schedules": [
+    "standard_efficient"
+  ],
+  "candidates": 4,
+  "rms": 0.03,
+  "latent_methods": [
+    "temperature",
+    "isotropic",
+    "probformer_diagonal",
+    "future_lexical",
+    "future_completion",
+    "total_covariance",
+    "covariance",
+    "jvp_covariance",
+    "positive",
+    "negative"
+  ]
+}

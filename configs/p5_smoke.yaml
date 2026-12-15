@@ -1,0 +1,50 @@
+{
+  "seed": 55071,
+  "batch": 4,
+  "job_timeout_seconds": 600,
+  "prompt": "numerical_final_line",
+  "budget": {
+    "extra_forward_rows": 112,
+    "extra_model_calls": 80,
+    "extra_vjp_count": 20,
+    "extra_jvp_count": 128,
+    "extra_wall_seconds": 90
+  },
+  "questions": 1,
+  "schedules": [
+    "legacy_short"
+  ],
+  "baselines": [
+    "margin"
+  ],
+  "controllers": [
+    {
+      "name": "deterministic_future",
+      "proposal": "future_fixed_count",
+      "mode": "mean",
+      "alpha": 1,
+      "deterministic": "confidence",
+      "k": 1
+    }
+  ],
+  "diagnostic_k": 4,
+  "decision_targets": 1,
+  "competitors": [
+    2
+  ],
+  "boundaries": [
+    31
+  ],
+  "fp32_max_suffix": 1,
+  "scales": [
+    0.01,
+    0.1
+  ],
+  "directional_laws": [
+    "future_fixed_count"
+  ],
+  "scalar_k": [
+    128
+  ],
+  "residual": true
+}

@@ -17,6 +17,8 @@ runs/
 logs/
 results/p2fix/
 results/p4/
+results/p5/
+reports/P5_HISTORICAL_RESCORING.md
 reports/P2FIX_REPORT.md
 reports/P3_EXPLORATION_REPORT.md
 *.safetensors

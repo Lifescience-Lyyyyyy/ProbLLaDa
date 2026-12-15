@@ -1,0 +1,61 @@
+{
+  "seed": 55071,
+  "batch": 4,
+  "job_timeout_seconds": 600,
+  "prompt": "numerical_final_line",
+  "budget": {
+    "extra_forward_rows": 112,
+    "extra_model_calls": 80,
+    "extra_vjp_count": 20,
+    "extra_jvp_count": 128,
+    "extra_wall_seconds": 30
+  },
+  "questions": 16,
+  "schedules": [
+    "standard_efficient"
+  ],
+  "commit_grid": [
+    [
+      0.5,
+      2,
+      2
+    ],
+    [
+      0.5,
+      4,
+      4
+    ],
+    [
+      0.25,
+      2,
+      2
+    ],
+    [
+      0.75,
+      4,
+      4
+    ],
+    [
+      0.5,
+      1,
+      1
+    ],
+    [
+      0.75,
+      8,
+      8
+    ]
+  ],
+  "remask_timing": [
+    "middle",
+    "late",
+    "every_eighth",
+    "conflict"
+  ],
+  "remask_ratios": [
+    0.05,
+    0.1,
+    0.2
+  ],
+  "max_remask_states": 2
+}

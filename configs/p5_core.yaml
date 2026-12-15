@@ -1,0 +1,74 @@
+{
+  "seed": 55071,
+  "batch": 4,
+  "job_timeout_seconds": 600,
+  "prompt": "numerical_final_line",
+  "budget": {
+    "extra_forward_rows": 512,
+    "extra_model_calls": 200,
+    "extra_vjp_count": 48,
+    "extra_jvp_count": 512,
+    "extra_wall_seconds": 120
+  },
+  "questions": 24,
+  "schedules": [
+    "standard_efficient"
+  ],
+  "targets": 4,
+  "screen": [
+    "future_confidence_weighted",
+    "future_lexical_cold",
+    "future_native_stochastic",
+    "future_local",
+    "future_fixed_count",
+    "future_random",
+    "corrected_original"
+  ],
+  "stochastic_k": [
+    1,
+    2,
+    4,
+    8,
+    16
+  ],
+  "k_sweep_states": 3,
+  "factorial_k": 4,
+  "mathematics_states": 8,
+  "weighted_reference": true,
+  "lexical_reference_widths": ["future_top4", "future_lexical_cold", "future_top16", "future_top32", "future_full_reference"],
+  "diagnostic_k": 4,
+  "decision_targets": 2,
+  "competitors": [
+    2,
+    4,
+    8
+  ],
+  "boundaries": [
+    31,
+    30,
+    28,
+    24,
+    16,
+    8,
+    0
+  ],
+  "fp32_max_suffix": 4,
+  "scales": [
+    0.001,
+    0.003,
+    0.01,
+    0.03,
+    0.1,
+    0.3
+  ],
+  "directional_laws": [
+    "future_random",
+    "future_lexical_cold",
+    "future_fixed_count"
+  ],
+  "scalar_k": [
+    128,
+    512,
+    2048
+  ]
+}

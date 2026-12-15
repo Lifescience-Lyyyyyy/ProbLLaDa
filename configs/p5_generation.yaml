@@ -1,0 +1,102 @@
+{
+  "seed": 55071,
+  "batch": 4,
+  "job_timeout_seconds": 600,
+  "prompt": "numerical_final_line",
+  "budget": {
+    "extra_forward_rows": 112,
+    "extra_model_calls": 80,
+    "extra_vjp_count": 20,
+    "extra_jvp_count": 128,
+    "extra_wall_seconds": 30
+  },
+  "questions": 64,
+  "schedules": [
+    "standard",
+    "standard_efficient"
+  ],
+  "baselines": [
+    "margin",
+    "entropy"
+  ],
+  "longer_baseline": true,
+  "replay": true,
+  "ordinary_candidates": 4,
+  "controllers": [
+    {
+      "name": "corrected_original",
+      "proposal": "corrected_original",
+      "mode": "rank",
+      "weight": 0.5
+    },
+    {
+      "name": "deterministic_future",
+      "proposal": "future_fixed_count",
+      "mode": "mean",
+      "alpha": 1,
+      "deterministic": "confidence",
+      "k": 1
+    },
+    {
+      "name": "confidence_weighted_anchor",
+      "proposal": "future_confidence_weighted",
+      "mode": "mean",
+      "alpha": 1
+    },
+    {
+      "name": "lexical_cold_anchor",
+      "proposal": "future_lexical_cold",
+      "mode": "mean",
+      "alpha": 1
+    },
+    {
+      "name": "mean_only",
+      "proposal": "future_random",
+      "mode": "mean",
+      "alpha": 0.5
+    },
+    {
+      "name": "mean_variance",
+      "proposal": "future_random",
+      "mode": "mean_variance",
+      "alpha": 1,
+      "beta": 0.25,
+      "requires_math": true
+    },
+    {
+      "name": "gated_adaptation",
+      "proposal": "future_random",
+      "mode": "adaptation",
+      "weight": 0.5,
+      "requires_math": true
+    },
+    {
+      "name": "input_vjp",
+      "proposal": "future_random",
+      "mode": "risk",
+      "weight": 0.15,
+      "window": 1,
+      "requires_math": true,
+      "frequency": 8
+    },
+    {
+      "name": "fixed_count_vjp",
+      "proposal": "future_fixed_count",
+      "mode": "risk",
+      "weight": 0.15,
+      "window": 1,
+      "requires_math": true,
+      "frequency": 8
+    },
+    {
+      "name": "adaptive",
+      "proposal": "future_random",
+      "mode": "mean",
+      "alpha": 1,
+      "k": 8,
+      "trigger": "threshold",
+      "adaptive": true,
+      "requires_math": true
+    }
+  ]
+}
