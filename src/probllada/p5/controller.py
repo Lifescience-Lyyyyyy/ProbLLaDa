@@ -11,9 +11,8 @@ from probllada.p2fix.data import stable_seed
 from probllada.p4.generation import BudgetExceeded, Forward, rank_fusion, select
 from probllada.p4.probes import layout, rng
 
-from .decision_moments import gaussian_flip, input_vjp
+from .decision_moments import gaussian_flip, profiled_vjp
 from .future_belief import conditioned_shuffle, make_proposal, protected_probe
-from .precision_reference import math_backend
 
 
 class ProfiledForward(Forward):
@@ -114,20 +113,22 @@ class ProfiledForward(Forward):
     def derivatives(self, *, vjp=0, jvp=0, rows=0):
         if not self.can_probe(rows,vjp=vjp,jvp=jvp):
             raise BudgetExceeded("P5 derivative budget")
-        with self.measure() as t:
-            self.vjp+=vjp
-            self.jvp+=jvp
-            if rows:
-                self.calls+=rows
-                self.rows+=rows
-                self.probe_rows+=rows
-                self.probe_calls+=rows
-            yield
-        self.probe_seconds+=t["wall"]
-        if vjp:
-            self.vjp_seconds+=t["wall"]
-        if jvp:
-            self.jvp_seconds+=t["wall"]
+        timing=None
+        try:
+            with self.measure() as timing:
+                self.vjp+=vjp
+                self.jvp+=jvp
+                if rows:
+                    self.calls+=rows
+                    self.rows+=rows
+                    self.probe_rows+=rows
+                    self.probe_calls+=rows
+                yield
+        finally:
+            if timing is not None and "wall" in timing:
+                self.probe_seconds+=timing["wall"]
+                self.vjp_seconds+=timing["wall"] if vjp else 0
+                self.jvp_seconds+=timing["wall"] if jvp else 0
 
     def embeddings(self, kwargs, *, backs):
         return self.model(**kwargs).logits
@@ -237,10 +238,9 @@ def policy(spec,mask_id,prompt_length,special_ids,config,seed,*,cache=None,sched
             keep=torch.zeros_like(state.editable)
             keep[selected]=True
             law=make_proposal(state,logits,keep,config)
-            if not law.active.any() or not forward.can_probe(1,vjp=len(selected)):
-                return baseline,[{"reason":"no_context_or_derivative_budget","reordered":False}]
-            with math_backend(),forward.derivatives(vjp=len(selected),rows=1):
-                dm,*_=input_vjp(forward.model,state,logits,selected,law,forward=forward)
+            dm,diagnostic=profiled_vjp(forward,state,logits,selected,law)
+            if dm is None:
+                return baseline,[{**diagnostic,"triggered":diagnostic["reason"]=="anchor_margin_mismatch","reordered":False}]
             belief={"directional_risk":gaussian_flip(dm.mean,dm.variance)}
             info={"candidate_count":0,"candidate_groups":0}
         else:

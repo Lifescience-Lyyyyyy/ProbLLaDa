@@ -8,6 +8,14 @@ import torch
 
 from probllada.p4.covariance import input_gradients
 
+from .precision_reference import math_backend
+
+
+class AnchorMarginMismatch(ValueError):
+    def __init__(self, difference):
+        super().__init__(f"Input VJP fixed margin differs from its anchor forward (max abs {difference:.6g})")
+        self.difference=difference if math.isfinite(difference) else None
+
 
 @dataclass
 class DecisionMoments:
@@ -208,7 +216,7 @@ def margin_vjp(model, state, logits, positions, *, size=2, anchors=None, forward
     gradient=input_gradients(fixed,current,parameters=model.parameters())
     anchor=fixed_margins(logits,positions,a,b).flatten()
     if not torch.allclose(actual[0].float(),anchor.float(),atol=.15,rtol=.01):
-        raise ValueError("Input VJP fixed margin differs from its anchor forward")
+        raise AnchorMarginMismatch(float((actual[0].float()-anchor.float()).abs().amax()))
     return anchor,gradient,a,b
 
 
@@ -227,3 +235,14 @@ def apply_margin_vjp(model,state,plan,projection):
 def input_vjp(model, state, logits, positions, plan, *, size=2, anchors=None, forward=None, **model_kwargs):
     projection=margin_vjp(model,state,logits,positions,size=size,anchors=anchors,forward=forward,**model_kwargs)
     return apply_margin_vjp(model,state,plan,projection)
+
+
+def profiled_vjp(forward,state,logits,positions,plan,*,anchors=None):
+    if not plan.active.any() or not forward.can_probe(1,vjp=len(positions)):
+        return None,{"reason":"no_context_or_derivative_budget"}
+    try:
+        with math_backend(),forward.derivatives(vjp=len(positions),rows=1):
+            result,*_=input_vjp(forward.model,state,logits,positions,plan,anchors=anchors,forward=forward)
+    except AnchorMarginMismatch as exc:
+        return None,{"reason":"anchor_margin_mismatch","max_absolute_margin_difference":exc.difference}
+    return result,{}

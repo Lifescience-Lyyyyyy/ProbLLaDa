@@ -13,7 +13,7 @@ from probllada.p4.probes import layout, rng
 from probllada.p4.scheduler import digest
 
 from .answer_extraction import extract
-from .decision_moments import gaussian_flip, input_vjp
+from .decision_moments import gaussian_flip, profiled_vjp
 from .future_belief import make_proposal, protected_probe
 
 
@@ -106,13 +106,13 @@ def committed_scores(forward,state,positions,config,*,seed,method,groups=4):
             protect=torch.zeros_like(fixed.editable)
             protect[group]=True
             law=make_proposal(fixed,logits,protect,config)
-            if law.active.any() and forward.can_probe(1,vjp=len(group)):
-                with forward.derivatives(vjp=len(group),rows=1):
-                    stats,*_=input_vjp(forward.model,fixed,logits,group,law,anchors=a,forward=forward)
+            stats,diagnostic=profiled_vjp(forward,fixed,logits,group,law,anchors=a)
+            if stats is not None:
                 values=(gaussian_flip(stats.mean,stats.variance) if method=="mean_shift_risk"
                         else stats.contributions.abs().sum(0))
             else:
                 values=1-prob
+                details.append({**diagnostic,"positions":group.tolist(),"fallback":"masked_confidence"})
         else:
             belief,meta=protected_probe(fixed,logits,group,config,forward,generator=random,anchors=a)
             values=(1-prob) if belief is None else belief[method]

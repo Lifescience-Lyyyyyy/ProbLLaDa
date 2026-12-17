@@ -209,8 +209,11 @@ def compute(args, questions,audit,cfg,jobs):
         raise RuntimeError("Unexpected accelerator or insufficient BF16 support")
     if args.max_hours is None:
         args.max_hours=CAPS.get(args.profile,4.)
-    if args.profile=="smoke" and not 0<args.max_hours<=.5:
-        raise ValueError("Smoke cumulative ceiling is at most 0.5 hours")
+    if args.profile=="smoke":
+        if args.profile_hours is None:
+            args.profile_hours=.5
+        if not 0<args.profile_hours<=.5:
+            raise ValueError("The cumulative allocation for the smoke profile is at most 0.5 hours")
     if args.max_hours>4 and not args.expanded_budget:
         raise ValueError("Above 4 hours requires the explicit --expanded-budget flag")
     commit=git("rev-parse","HEAD")

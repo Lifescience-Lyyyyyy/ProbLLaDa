@@ -55,6 +55,35 @@ def test_controller_noop_and_budget():
     assert not d.tokens[2:].eq(0).any()
 
 
+def test_vjp_controller_preserves_native_commitment_on_backend_mismatch():
+    class ShiftedEmbeddingBackend(Tiny):
+        def __init__(self):
+            super().__init__()
+            self.embedding=nn.Embedding(8,2).requires_grad_(False)
+
+        def get_input_embeddings(self):
+            return self.embedding
+
+        def forward(self,tokens=None,*,inputs_embeds=None,**kwargs):
+            if inputs_embeds is None:
+                return super().forward(tokens,**kwargs)
+            logits=(inputs_embeds[...,0]*0)[...,None].expand(-1,-1,8).clone()
+            logits[...,2]+=8
+            return SimpleNamespace(logits=logits)
+
+    model=ShiftedEmbeddingBackend()
+    schedule=Schedule(2,8,4,8)
+    initial=initial_tokens(torch.tensor([6,4]),8,0)
+    baseline=generate(ProfiledForward(model),initial,schedule,0)
+    ctrl=policy({"mode":"risk","frequency":1,"window":1,"weight":.15},0,2,(6,),ProbeConfig(),2)
+    actual=generate(ProfiledForward(model),initial,schedule,0,policy=ctrl)
+    torch.testing.assert_close(actual.tokens,baseline.tokens)
+    misses=[item for row in actual.trace for item in row["probe"] if item.get("reason")=="anchor_margin_mismatch"]
+    assert misses and all(not item["reordered"] and item["max_absolute_margin_difference"]>.15 for item in misses)
+    assert actual.accounting["vjp_count"]>0
+    assert actual.accounting["vjp_wall_seconds"]>0 and actual.accounting["probe_seconds"]>0
+
+
 def test_multi_target_swap_retains_budget_and_reports_short_release():
     model=Tiny()
     schedule=Schedule(2,16,8,8)

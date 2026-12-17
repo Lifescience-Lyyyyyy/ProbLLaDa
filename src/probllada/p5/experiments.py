@@ -13,7 +13,7 @@ from probllada.p4.probes import layout, rng
 from .answer_extraction import score
 from .answer_v2 import VERSION, protocols, reference as gsm8k_reference
 from .controller import ProfiledForward, policy
-from .decision_moments import gaussian_flip, input_vjp
+from .decision_moments import gaussian_flip, profiled_vjp
 from .diagnostics import proposal_settings
 from .future_belief import make_proposal, protected_probe
 from .interventions import (candidate_signature, choose, committed_scores, confidence_score, diversity,
@@ -122,11 +122,14 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
                 continue
             record(name,generated)
             events=[ev for step in generated.trace for ev in step["probe"] if ev.get("triggered")]
+            mismatches=[r["max_absolute_margin_difference"] for r in events if r.get("reason")=="anchor_margin_mismatch"]
             result["controller_results"].append({"method":name,"triggers":len(events),
                 "reorders":sum(r.get("reordered",False) for r in events),
                 "no_op":sum(not r.get("reordered",False) for r in events),
                 "candidate_groups":sum(r.get("candidate_groups",0) for r in events),
                 "candidates":sum(r.get("candidate_count",0) for r in events),
+                "anchor_margin_mismatches":len(mismatches),
+                "max_absolute_margin_difference":max((v for v in mismatches if v is not None),default=None),
                 "probe_validated":any(r.get("candidate_count",0) for r in events) and
                     all(r.get("target_protected") and r.get("status")!="nonfinite"
                         for r in events if r.get("candidate_count",0)),
@@ -187,10 +190,12 @@ def interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward
             mask_target=torch.zeros_like(eligible)
             mask_target[near]=True
             law=make_proposal(state,logits,mask_target,speculative_config)
-            if law.active.any() and shared.can_probe(1,vjp=len(near)):
-                with math_backend(),shared.derivatives(vjp=len(near),rows=1):
-                    dm,*_=input_vjp(model,state,logits,near,law,forward=shared)
+            dm,diagnostic=profiled_vjp(shared,state,logits,near,law)
+            if dm is not None:
                 risk[near]=gaussian_flip(dm.mean,dm.variance) if by=="mean_shift_risk" else dm.contributions.abs().sum(0)
+            else:
+                result["failures"].append({"method":by,"state":"skipped_gate",**diagnostic})
+                by="confidence_fallback"
         else:
             belief,info=protected_probe(state,logits,near,speculative_config,shared,generator=rng(p.device,seed))
             if belief is not None:
@@ -218,15 +223,17 @@ def interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward
         law=make_proposal(state,logits,fixed,proposal_settings("future_random"))
         count=min(2,ncommit,int(law.active.sum()))
         if count and shared.can_probe(5,vjp=1):
-            with math_backend(),shared.derivatives(vjp=1,rows=1):
-                stats,*_=input_vjp(model,state,logits,target,law,forward=shared)
+            stats,diagnostic=profiled_vjp(shared,state,logits,target,law)
             positions=law.active.nonzero().flatten()
             ranks={
                 "random":torch.rand(len(positions),device=p.device,generator=rng(p.device,seed)),
                 "local":-(positions-target).abs(),
-                "directional_sensitivity":stats.contributions[:,0].abs(),
-                "independent_variance_contribution":stats.independent_position_variance[:,0],
             }
+            if stats is not None:
+                ranks["directional_sensitivity"]=stats.contributions[:,0].abs()
+                ranks["independent_variance_contribution"]=stats.independent_position_variance[:,0]
+            else:
+                result["failures"].append({"method":"context_directional","state":"skipped_gate",**diagnostic})
             for name,rank in ranks.items():
                 selected=positions[rank.argsort(descending=True,stable=True)[:count]]
                 completed=current.clone()
@@ -339,12 +346,13 @@ def paired_interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,
         protect=torch.zeros_like(eligible)
         protect[probed]=True
         law=make_proposal(local,logits,protect,proposal_settings("future_fixed_count"))
-        if law.active.any():
-            with math_backend(),shared.derivatives(vjp=len(probed),rows=1):
-                dm,*_=input_vjp(model,local,logits,probed,law,forward=shared)
+        dm,diagnostic=profiled_vjp(shared,local,logits,probed,law)
+        if dm is not None:
             risk=torch.full_like(confidence,-1.)
             risk[probed]=gaussian_flip(dm.mean,dm.variance)
             methods["directional_risk"]=risk
+        else:
+            result["failures"].append({"method":"directional_risk","state":"skipped_gate",**diagnostic})
     data=result.setdefault("intervention_paired_results",[])
     for method,risk in methods.items():
         swap=match_swaps(x,schedule,step,mask,confidence,risk=risk,matching=margin,count=2)

@@ -125,6 +125,16 @@ def test_derivative_budget_and_partial_profile():
     assert not forward.can_probe(1)
 
 
+def test_smoke_can_be_revalidated_inside_global_budget(tmp_path):
+    explored=Run(tmp_path,{"profile":"belief_screen","commit":"prior"},4,False)
+    explored.used=2400.
+    explored.update("completed",total=1)
+    smoke=Run(tmp_path,{"profile":"smoke","commit":"changed"},4,False,profile_limit=.5)
+    assert smoke.prior>=2400.
+    assert smoke.profile_prior==0.
+    assert smoke.deadline-smoke.begin==pytest.approx(1800.)
+
+
 def test_uniform_groups_and_natural_trajectory():
     masked=torch.tensor([True]*16)
     groups=target_groups(masked,12,6,torch.Generator().manual_seed(66))
