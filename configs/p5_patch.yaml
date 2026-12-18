@@ -5,6 +5,7 @@
   "math_embedding": {"base":"core","split":"diagnostic","questions":8,"reference_k":32},
   "math_precision": {"base":"core","split":"diagnostic","questions":4,"boundaries":[31,30,28]},
   "generation_lowstep": {"base":"pilot","split":"exploration","questions":32,"schedules":["lowstep_16","standard_efficient","standard","lowstep_128"],"fixed_ablation":true},
+  "generation_matched": {"base":"generation","questions":64,"question_offset":64,"schedules":["standard_efficient","standard"],"baselines":[],"replay":false,"job_timeout_seconds":120},
   "generation": {"base":"pilot","split":"exploration","questions":64,"schedules":["lowstep_16","standard_efficient","standard"],"fixed_ablation":true},
   "intervention_paired": {"base":"intervention","split":"diagnostic","questions":32},
   "confirmation_belief": {"base":"belief_screen","split":"confirmation","questions":64},

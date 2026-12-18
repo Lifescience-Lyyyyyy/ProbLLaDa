@@ -10,7 +10,7 @@ from probllada.p4.generation import Schedule, generate, initial_tokens
 from probllada.p4.probes import ProbeConfig, layout, rng
 from probllada.p4.scheduler import Cache, lock
 from probllada.p5.controller import ProfiledForward, policy, scores
-from probllada.p5.experiments import masked_support
+from probllada.p5.experiments import generation_job, masked_support
 from probllada.p5.future_belief import protected_probe
 from probllada.p5.interventions import committed_scores, diversity, match_swaps, remask_positions, swap_branches
 from probllada.p5.output import export_run
@@ -33,6 +33,32 @@ class Tiny(nn.Module):
         scores[...,3]=tokens.eq(1).cumsum(-1)*.2
         scores[...,5]=-.5
         return SimpleNamespace(logits=scores)
+
+
+def test_matched_generation_uses_new_questions_and_replays_probe_batches(monkeypatch):
+    cfg=settings("generation_matched")
+    jobs=list(plan("generation_matched",cfg,{"folds":{"exploration":list(range(128))}}))
+    assert {job["sample_id"] for job in jobs}==set(range(64,128))
+    assert len(jobs)==128
+    cfg["eligibility"]={"empirical":{"eligible":True}}
+    monkeypatch.setattr("probllada.p5.experiments.prompt_ids",lambda *_:torch.tensor([[6,4]]))
+    tokenizer=SimpleNamespace(all_special_ids=(0,6,7),convert_tokens_to_ids=lambda _:7,
+                              decode=lambda *_args,**_kw:"#### 2")
+    question={"question":"What is one plus one?","answer":"#### 2"}
+    model=Tiny()
+    result=generation_job(jobs[0],question,model,tokenizer,cfg,None)
+    rows={row["strategy"]:row for row in result["generation_results"]}
+    assert set(rows)=={"confidence","mean_b","mean_var_b","confidence_replay_placebo"}
+    baseline,active,replay=(rows[key] for key in ("confidence","mean_var_b","confidence_replay_placebo"))
+    assert replay["generated_ids"]==baseline["generated_ids"]
+    assert replay["forward_rows"]==active["forward_rows"]==64
+    assert replay["extra_calls"]==active["extra_calls"]==8
+    active_batches=model.seen[72:112]
+    replay_batches=model.seen[112:]
+    assert [len(batch) for batch in active_batches]==[len(batch) for batch in replay_batches]
+    assert [i for i,batch in enumerate(replay_batches) if len(batch)==4]==list(range(1,40,5))
+    margin=generation_job(jobs[1],question,model,tokenizer,cfg,None)["generation_results"]
+    assert [(row["strategy"],row["forward_rows"]) for row in margin]==[("margin",64)]
 
 
 def test_controller_noop_and_budget():

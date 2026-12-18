@@ -55,6 +55,26 @@ def masked_support(tokens,positions,mask,forward):
     return float(logits.softmax(-1).gather(-1,tokens[positions,None]).mean())
 
 
+def matched_confidence_replay(make_forward,tokens,schedule,mask,seed,baseline,candidate):
+    """Replay the fixed-K controller's candidate forward at its original step."""
+    rows_by_step={step["step"]:sum(event.get("candidate_count",0) for event in step["probe"])
+                  for step in candidate.trace}
+    expected=candidate.accounting
+    if (not expected["probe_rows"] or sum(rows_by_step.values())!=expected["probe_rows"]
+            or expected["cache_reused_rows"]):
+        raise RuntimeError("Matched replay requires measured uncached candidate rows")
+    def placebo(x,logits,eligible,scores,confidence,margin,step,count,forward):
+        if rows:=rows_by_step.get(step,0):
+            for _ in forward.stream(x.expand(rows,-1),kind="candidate"):
+                pass
+        return scores,[]
+    replay=generate(make_forward(),tokens,schedule,mask,seed=seed,policy=placebo)
+    if (not torch.equal(replay.tokens,baseline.tokens)
+            or any(replay.accounting[key]!=expected[key] for key in ("probe_rows","extra_calls","forward_rows"))):
+        raise RuntimeError("Matched replay changed confidence tokens or the candidate forward budget")
+    return replay
+
+
 def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
     text_prompt=prompt(question["question"],cfg["prompt"])
     prefix=prompt_ids(tokenizer,model,text_prompt)[0]
@@ -77,6 +97,10 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
         result["runtime_profile"].append({"method":name,"scope":"standalone_deployment",**generated.accounting})
         return row
 
+    matched=job["profile"]=="generation_matched"
+    if matched and schedule.steps==64:
+        record("margin",generate(forward(),tokens,schedule,mask,seed=seed,strategy="margin"))
+        return result
     baseline=generate(forward(),tokens,schedule,mask,seed=seed)
     primary=record("confidence",baseline)
     task=job.get("task","generation")
@@ -100,6 +124,7 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
             more=Schedule(schedule.prompt_length,schedule.length,schedule.steps*2,schedule.block)
             record("confidence_more_steps",generate(forward(),tokens,more,mask,seed=seed),schedule_used=more)
         replay_rows=None
+        matched_candidate=None
         for spec in cfg.get("controllers",[]) if schedule.steps!=128 or schedule.length!=256 else ():
             name=spec["name"]
             required=controller_class(spec)
@@ -108,7 +133,7 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
                 result["failures"].append({"method":name,"state":"skipped_gate","required":required})
                 continue
             ctrl=policy(spec,mask,len(prefix),eos_ids,proposal_settings(spec["proposal"],spec.get("k",4)),seed,
-                        cache=cache,schedule=schedule)
+                        cache=None if matched else cache,schedule=schedule)
             try:
                 generated=generate(forward(),tokens,schedule,mask,seed=seed,policy=ctrl,
                                    strategy=spec.get("base","confidence"))
@@ -121,6 +146,8 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
                     break
                 continue
             record(name,generated)
+            if matched and name=="mean_var_b":
+                matched_candidate=generated
             events=[ev for step in generated.trace for ev in step["probe"] if ev.get("triggered")]
             mismatches=[r["max_absolute_margin_difference"] for r in events if r.get("reason")=="anchor_margin_mismatch"]
             result["controller_results"].append({"method":name,"triggers":len(events),
@@ -137,6 +164,11 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
                 **generated.accounting})
             if replay_rows is None:
                 replay_rows=generated.accounting["probe_rows"]
+        if matched:
+            if matched_candidate is None or len(result["controller_results"])!=2:
+                raise RuntimeError("Both matched generation controllers must complete")
+            replay=matched_confidence_replay(forward,tokens,schedule,mask,seed,baseline,matched_candidate)
+            record("confidence_replay_placebo",replay,replay_target="mean_var_b")
         if cfg.get("replay") and replay_rows:
             def placebo(x,l,a,s,c,m,step,count,account):
                 if step==schedule.steps//2 and account.can_probe(replay_rows):

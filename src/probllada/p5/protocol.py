@@ -58,6 +58,8 @@ def settings(profile):
         cfg["controllers"]=matched_controllers([s for s in cfg.get("controllers",[]) if s["name"] in retained])
         cfg["longer_baseline"]=False
         cfg["ordinary_candidates"]=0
+    if profile=="generation_matched":
+        cfg["controllers"]=[s for s in cfg["controllers"] if s["name"] in {"mean_b","mean_var_b"}]
     for name in cfg["schedules"]:
         Schedule(1,*SCHEDULES[name]).counts()
     if cfg["prompt"] not in {"legacy","numerical_final_line"}:
@@ -134,9 +136,10 @@ def plan(profile,cfg,audit):
     if split=="confirmation":
         from .confirmation import cohort
         ids=cohort(audit,"generation" if profile=="confirmation" else profile.removeprefix("confirmation_"))
-    if not 1<=cfg["questions"]<=len(ids):
+    offset=cfg.get("question_offset",0)
+    if not 0<=offset<len(ids) or not 1<=cfg["questions"]<=len(ids)-offset:
         raise ValueError("Configured count exceeds disjoint cohort")
-    for j, sample in enumerate(ids[:cfg["questions"]]):
+    for j, sample in enumerate(ids[offset:offset+cfg["questions"]]):
         for name in cfg["schedules"]:
             common={"profile":profile,"partition":split,"cluster":f"gsm8k:{sample}","dataset":"gsm8k",
                     "split":"train","sample_id":sample,"schedule":name,"length":SCHEDULES[name][0],

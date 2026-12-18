@@ -340,6 +340,11 @@ def describe_plan(profile,cfg,jobs):
             if (2*k+3)*repeats>limits.get("extra_model_calls",float("inf")):
                 warnings.add(f"{task}: suffix calls may exceed the per-job call cap")
         elif task=="generation":
+            if profile=="generation_matched":
+                estimates["model_forward_rows"]+=job["steps"]*(4 if job["steps"]==32 else 1)
+                if job["steps"]==32:
+                    estimates["candidate_rows"]+=3*4*(job["steps"]//4)
+                continue
             methods=1+len(cfg.get("baselines",[]))+len(cfg.get("controllers",[]))
             estimates["model_forward_rows"]+=job["steps"]*methods
             estimates["configured_extra_row_ceiling"]+=limits.get("extra_forward_rows",0)*len(cfg.get("controllers",[]))
