@@ -183,6 +183,8 @@ def tasks(profile,cfg,index):
         yield stage("precision_reference",boundary=31,precision_mode="fp32")
         yield stage("intervention_paired")
         yield stage("diversification")
+    elif profile=="intervention_fixed_action":
+        yield stage("intervention_fixed_action")
     else:
         yield stage("intervention_paired" if profile=="intervention_paired" else
                     "diversification" if profile in {"diversification","confirmation_diversification"} else

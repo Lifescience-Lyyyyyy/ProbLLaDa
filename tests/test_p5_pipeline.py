@@ -13,7 +13,7 @@ from probllada.p5.controller import ProfiledForward, policy, scores
 from probllada.p5.experiments import generation_job, masked_support
 from probllada.p5.future_belief import protected_probe
 from probllada.p5.interventions import committed_scores, diversity, match_swaps, remask_positions, swap_branches
-from probllada.p5.output import export_run
+from probllada.p5.output import export_run, fixed_action_summary
 from probllada.p5.protocol import PROFILES, SCHEDULES, plan, prompt, settings
 from probllada.p5.runner import Run
 
@@ -79,6 +79,33 @@ def test_controller_noop_and_budget():
     d=generate(ProfiledForward(model,budget={"extra_forward_rows":2}),x,schedule,0,policy=cb)
     assert d.accounting["probe_rows"]<=2 and d.tokens[:2].tolist()==[6,4]
     assert not d.tokens[2:].eq(0).any()
+
+
+def test_fixed_action_scores_identical_margin_branches(monkeypatch,tmp_path):
+    cfg=settings("intervention_fixed_action")
+    jobs=list(plan("intervention_fixed_action",cfg,{"folds":{"exploration":list(range(128))}}))
+    assert len(jobs)==64 and jobs[0]["sample_id"]==64
+    monkeypatch.setattr("probllada.p5.experiments.prompt_ids",lambda *_:torch.tensor([[6,4]]))
+    tokenizer=SimpleNamespace(all_special_ids=(0,6,7),convert_tokens_to_ids=lambda _:7,
+                              decode=lambda *_args,**_kw:"#### 2")
+    rows=generation_job(jobs[0],{"question":"One plus one?","answer":"#### 2"},
+                        Tiny(),tokenizer,cfg,None)
+    actions=rows["intervention_fixed_action_results"]
+    assert [row["step"] for row in actions]==[8,40]
+    for action in actions:
+        assert set(action["scores"])=={"confidence","margin","future_anchor_risk"}
+        assert action["probe"]["protected_positions"]==action["targets"]
+        assert action["probe"]["candidate_count"]==4
+        assert not action["actual_delay_shorter"]
+        assert action["commit_cost"]["forward_rows"]==action["defer_cost"]["forward_rows"]==64-action["step"]
+    margin,*branches=rows["generation_results"]
+    assert all(branch["generated_ids"]==margin["generated_ids"] for branch in branches[::2])
+    path=tmp_path/"intervention_fixed_action_results.jsonl"
+    path.write_text("\n".join(json.dumps({**row,"cluster":"gsm8k:64","state_id":"qid:64"}) for row in actions))
+    fixed_action_summary(tmp_path,seed=55071,resamples=16)
+    report=json.loads((tmp_path/"intervention_fixed_action_summary.json").read_text())
+    assert report["actions"]==2 and report["beneficial_questions"]==0
+    assert report["scores"][0]["auprc"] is None and "mcnemar_exact_p" not in report["utility"]
 
 
 def test_vjp_controller_preserves_native_commitment_on_backend_mismatch():

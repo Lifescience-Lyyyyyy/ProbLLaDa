@@ -22,7 +22,8 @@ from .validation import summarize as summarize_gates
 
 CAPS={"smoke":.5,"core":4.,"pilot":4.,"intervention":2.,"diversification":2.,"confirmation":4.}
 SOFT_HOURS={"smoke":.5,"belief_screen":.5,"trajectory_belief":.5,"math_local":.5,"math_embedding":.75,
-            "math_precision":.5,"generation_lowstep":.75,"intervention_paired":.25,"diversification":.5}
+            "math_precision":.5,"generation_lowstep":.75,"intervention_paired":.25,
+            "intervention_fixed_action":.5,"diversification":.5}
 
 
 def git(*args):
@@ -339,6 +340,10 @@ def describe_plan(profile,cfg,jobs):
                 warnings.add(f"{task}: derivative count may exceed the per-job VJP cap")
             if (2*k+3)*repeats>limits.get("extra_model_calls",float("inf")):
                 warnings.add(f"{task}: suffix calls may exceed the per-job call cap")
+        elif task=="intervention_fixed_action":
+            estimates["model_forward_rows"]+=job["steps"]+sum(
+                1+2*(job["steps"]-step) for step in cfg["fixed_action_steps"])
+            estimates["candidate_rows"]+=4*len(cfg["fixed_action_steps"])
         elif task=="generation":
             if profile=="generation_matched":
                 estimates["model_forward_rows"]+=job["steps"]*(4 if job["steps"]==32 else 1)

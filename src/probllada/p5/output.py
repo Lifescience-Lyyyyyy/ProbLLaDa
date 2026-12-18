@@ -13,7 +13,7 @@ import pyarrow.parquet as pq
 import numpy as np
 
 from probllada.assets import write_json
-from probllada.p2fix.statistics import row_key
+from probllada.p2fix.statistics import row_key, summarize
 from probllada.p4.evaluation import compare_scores, paired
 from probllada.p4.output import csv_table
 from probllada.p4.scheduler import read
@@ -31,6 +31,7 @@ TABLES={
     "failures":"jsonl","selection":"json","budget":"json","status":"json",
     "gradient_reuse":"csv","future_belief_screen":"csv","future_belief_stratified":"csv",
     "trajectory_belief":"csv","intervention_paired_results":"jsonl","latent_candidate_signatures":"jsonl",
+    "intervention_fixed_action_results":"jsonl","intervention_fixed_action_summary":"json",
     "latent_duplicate_audit":"csv","diversification_compute_matched":"csv",
     "mean_variance_paired_ablation":"csv","deterministic_stochastic_comparison":"csv",
     "lowstep_generation_summary":"csv","matched_mc_reference":"csv","analytical_vjp_fidelity":"csv",
@@ -101,6 +102,30 @@ def paired_intervention_summary(root,*,seed,resamples):
                                             seed=seed,resamples=resamples)})
     if merged:
         csv_table(root/"intervention_paired_summary.csv",merged)
+
+
+def fixed_action_summary(root,*,seed,resamples):
+    rows=list(json_rows(root/"intervention_fixed_action_results.jsonl"))
+    if not rows:
+        return
+    readouts=[]
+    for endpoint in ("beneficial","harmful"):
+        scored=[{**row,"position":row["step"],"is_error":row[endpoint],
+                 "uncertainty_score":row["scores"]["future_anchor_risk"]} for row in rows]
+        for baseline in ("confidence","margin"):
+            prior={row_key(row):row["scores"][baseline] for row in scored}
+            control=[{**row,"uncertainty_score":prior[row_key(row)]} for row in scored]
+            values=compare_scores(scored,prior,seed=seed,resamples=resamples)
+            reference=summarize(control)
+            readouts.append({"endpoint":endpoint,"baseline":baseline,"baseline_auprc":reference["auprc"],
+                             "baseline_auroc":reference["auroc"],**values})
+    utility=paired(rows,seed=seed,resamples=resamples)
+    utility.pop("mcnemar_exact_p")  # Two action labels per question share a baseline.
+    write_json(root/"intervention_fixed_action_summary.json",{
+        "actions":len(rows),"questions":len({row["cluster"] for row in rows}),
+        "beneficial_questions":len({row["cluster"] for row in rows if row["beneficial"]}),
+        "harmful_questions":len({row["cluster"] for row in rows if row["harmful"]}),
+        "utility":utility,"scores":readouts})
 
 
 def diversification_comparison(root,selection,*,seed,resamples):
@@ -298,6 +323,7 @@ def summarize_run(root,*,seed=55071,resamples=2000):
         if (root/f"{original}.csv").is_file():
             (root/f"{alias}.csv").write_bytes((root/f"{original}.csv").read_bytes())
     paired_intervention_summary(root,seed=seed,resamples=resamples)
+    fixed_action_summary(root,seed=seed,resamples=resamples)
     diversification_comparison(root,selection,seed=seed,resamples=resamples)
     return out,comp
 
