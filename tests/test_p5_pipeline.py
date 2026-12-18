@@ -108,6 +108,30 @@ def test_fixed_action_scores_identical_margin_branches(monkeypatch,tmp_path):
     assert report["scores"][0]["auprc"] is None and "mcnemar_exact_p" not in report["utility"]
 
 
+def test_margin_screen_pairs_ordered_targets_in_a_shared_state(monkeypatch,tmp_path):
+    audit={"folds":{"exploration":list(range(128))}}
+    cfg=settings("intervention_margin_screen")
+    jobs=list(plan("intervention_margin_screen",cfg,audit))
+    expansion=list(plan("intervention_margin_expand",settings("intervention_margin_expand"),audit))
+    assert {job["sample_id"] for job in jobs}==set(range(64,96))
+    assert {job["sample_id"] for job in expansion}==set(range(96,128))
+    monkeypatch.setattr("probllada.p5.experiments.prompt_ids",lambda *_:torch.tensor([[6,4]]))
+    tokenizer=SimpleNamespace(all_special_ids=(0,6,7),convert_tokens_to_ids=lambda _:7,decode=lambda *_args,**_kw:"#### 2")
+    data=generation_job(jobs[1],{"question":"One plus one?","answer":"#### 2"},Tiny(),tokenizer,cfg,None)
+    low,high=data["intervention_fixed_action_results"]
+    assert (low["stratum"],high["stratum"],low["step"],high["step"])==("low_gap","high_gap",40,40)
+    assert low["targets"]!=high["targets"] and low["replacements"]==high["replacements"]
+    assert 0<=low["margin_gap"]<=high["margin_gap"]
+    assert all(row["probe"]["protected_positions"]==row["targets"] for row in (low,high))
+    assert low["state_anchor_cost"]["forward_rows"]==1 and high["state_anchor_cost"] is None
+    assert all(row["shared_cost"]["candidate_rows"]==4 for row in (low,high))
+    path=tmp_path/"intervention_fixed_action_results.jsonl"
+    path.write_text("\n".join(json.dumps({**row,"cluster":"gsm8k:65","state_id":"qid:65"}) for row in (low,high)))
+    fixed_action_summary(tmp_path,seed=55071,resamples=16)
+    report=json.loads((tmp_path/"intervention_fixed_action_summary.json").read_text())
+    assert {key:value["actions"] for key,value in report["by_stratum"].items()}=={"low_gap":1,"high_gap":1}
+
+
 def test_vjp_controller_preserves_native_commitment_on_backend_mismatch():
     class ShiftedEmbeddingBackend(Tiny):
         def __init__(self):

@@ -110,7 +110,7 @@ def fixed_action_summary(root,*,seed,resamples):
         return
     readouts=[]
     for endpoint in ("beneficial","harmful"):
-        scored=[{**row,"position":row["step"],"is_error":row[endpoint],
+        scored=[{**row,"position":2*row["step"]+(row.get("stratum")=="high_gap"),"is_error":row[endpoint],
                  "uncertainty_score":row["scores"]["future_anchor_risk"]} for row in rows]
         for baseline in ("confidence","margin"):
             prior={row_key(row):row["scores"][baseline] for row in scored}
@@ -121,11 +121,18 @@ def fixed_action_summary(root,*,seed,resamples):
                              "baseline_auroc":reference["auroc"],**values})
     utility=paired(rows,seed=seed,resamples=resamples)
     utility.pop("mcnemar_exact_p")  # Two action labels per question share a baseline.
+    by_stratum={}
+    for stratum in ("low_gap","high_gap"):
+        group=[row for row in rows if row.get("stratum")==stratum]
+        if group:
+            by_stratum[stratum]={"actions":len(group),"beneficial":sum(row["beneficial"] for row in group),
+                                 "harmful":sum(row["harmful"] for row in group),
+                                 "median_gap":statistics.median(row["margin_gap"] for row in group)}
     write_json(root/"intervention_fixed_action_summary.json",{
         "actions":len(rows),"questions":len({row["cluster"] for row in rows}),
         "beneficial_questions":len({row["cluster"] for row in rows if row["beneficial"]}),
         "harmful_questions":len({row["cluster"] for row in rows if row["harmful"]}),
-        "utility":utility,"scores":readouts})
+        "utility":utility,"scores":readouts,"by_stratum":by_stratum})
 
 
 def diversification_comparison(root,selection,*,seed,resamples):

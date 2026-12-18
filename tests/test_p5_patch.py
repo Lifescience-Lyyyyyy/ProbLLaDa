@@ -10,7 +10,7 @@ from probllada.p4.evaluation import compare_scores, paired
 from probllada.p4.generation import BudgetExceeded
 from probllada.p4.probes import layout
 from probllada.p4.scheduler import digest, read
-from probllada.p5 import answer_v2
+from probllada.p5 import answer_v2, answer_v3
 from probllada.p5.confirmation import cohort, evaluator_identity, freeze_track, validate
 from probllada.p5.controller import ProfiledForward
 from probllada.p5.future_belief import ablations
@@ -52,6 +52,26 @@ def test_patch_reference_and_truncation():
         assert not answer_v2.reference(invalid)["reference_valid"]
     assert answer_v2.extract("The tree is 100 / 2 = 5",contextual=True,truncated=True)[0].answer is None
     assert answer_v2.extract("The tree is 100 / 2 = 50",contextual=True,truncated=True)[0].answer is None
+
+
+@pytest.mark.parametrize(("text","truncated","expected"),[
+    ("Therefore, she needs #### 8 boxes.",False,"8"),
+    ("#### Final Answer:: 50",False,"50"),
+    ("#### Final numerical answer:\n####{99000}\\]",False,"99000"),
+    ("Therefore, she had **2500 kg** ready for sale on Tuesday.",False,"2500"),
+    ("50 hours/week * 4 weeks = 200 hours",False,"200"),
+    ("50 hours/week * 4 weeks = 201 hours",False,None),
+    ("Therefore, she had 15 apples.\n#### broken",False,"15"),
+    ("Therefore, she had 15 apples.\n#### broken 14",False,None),
+    ("#### 40\n#### Final Answer:: 45",False,None),
+    ("#### 40\n#### 45",False,None),
+    ("Therefore, she had 15 kg ready for sale",True,None),
+])
+def test_v3_terminal_fallback_keeps_conflicts_and_unfinished_outputs_unparsed(text,truncated,expected):
+    result,_=answer_v3.extract(text,truncated=truncated)
+    assert result.answer==expected
+    if expected is not None:
+        assert result.source_span in text
 
 
 def test_gates_count_all_rows_and_keep_boundaries_separate(tmp_path):

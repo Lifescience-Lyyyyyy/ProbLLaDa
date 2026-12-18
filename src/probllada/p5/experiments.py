@@ -105,7 +105,7 @@ def generation_job(job,question,model,tokenizer,cfg,deadline,cache=None):
         baseline=generate(forward(),tokens,schedule,mask,seed=seed,strategy="margin")
         record("margin",baseline)
         result["intervention_fixed_action_results"]=fixed_action_interventions(
-            cfg,tokenizer,schedule,mask,baseline,seed,forward,record)
+            job,cfg,tokenizer,schedule,mask,baseline,seed,forward,record)
         return result
     baseline=generate(forward(),tokens,schedule,mask,seed=seed)
     primary=record("confidence",baseline)
@@ -349,10 +349,27 @@ def interventions(job,cfg,model,tokenizer,schedule,baseline,primary,seed,forward
                for criterion in ("confidence","majority","verifier","future_support")}})
 
 
-def fixed_action_interventions(cfg,tokenizer,schedule,mask,baseline,seed,forward,record):
+def margin_nominations(margin,eligible,count,nomination):
+    """Nominate one native commitment in each half of the gap-to-reserve ranking."""
+    committed=select(margin,eligible,count)
+    if len(committed)<2 or int(eligible.sum())<=count:
+        raise ValueError("Margin strata require at least two native commitments and a replacement")
+    # Both strata face the same highest-margin, currently uncommitted reserve.
+    ordered=committed[margin[committed].argsort(stable=True)]
+    for name,pool in zip(("low_gap","high_gap"),ordered.tensor_split(2),strict=True):
+        allowed=torch.zeros_like(eligible)
+        allowed[pool]=True
+        yield name,nomination.masked_fill(~allowed,-torch.inf)
+
+
+def fixed_action_interventions(job,cfg,tokenizer,schedule,mask,baseline,seed,forward,record):
     """Score identical, randomly nominated native commitments before branching."""
     rows=[]
-    for step in cfg["fixed_action_steps"]:
+    steps=cfg["fixed_action_steps"]
+    stratified=cfg.get("margin_strata",False)
+    if stratified:
+        steps=[steps[job["diagnostic_index"]%len(steps)]]
+    for step in steps:
         current=baseline.states[step]
         shared=forward()
         logits=shared(current[None],kind="probe")[0]
@@ -361,36 +378,43 @@ def fixed_action_interventions(cfg,tokenizer,schedule,mask,baseline,seed,forward
         positions=torch.arange(len(current),device=current.device)
         state=layout(current,mask,editable=(positions>=block[0])&(positions<block[1]),
                      prompt=positions<schedule.prompt_length,special_ids=tokenizer.all_special_ids)
-        # The random nomination is independent of every score under comparison.
         nomination=torch.rand(current.shape,device=current.device,generator=rng(current.device,stable_seed(seed,step,721)))
-        swap=match_swaps(current,schedule,step,mask,margin,risk=nomination,matching=margin,count=1)
-        if swap is None:
-            raise ValueError("Fixed action has no admissible replacement")
-        target=swap[0]
-        belief,probe=protected_probe(state,logits,target,proposal_settings("future_confidence_weighted",4),shared,
-                                    generator=rng(current.device,stable_seed(seed,step,317)),block=block)
-        if belief is None or probe["candidate_count"]!=4 or not probe["target_protected"]:
-            raise ValueError("Fixed action requires four protected lookahead candidates")
-        confidence=1-logits[target].float().softmax(-1).amax()
-        risk={"confidence":float(confidence),"margin":-float(margin[target].item()),
-              "future_anchor_risk":float(belief["future_anchor_risk"].item())}
-        if not torch.isfinite(torch.tensor(list(risk.values()))).all():
-            raise ValueError("Fixed action risk scores must be finite")
-        now,later,action=swap_branches(forward,current,schedule,step,mask,swap,
-                                      delay=cfg["fixed_action_delay"],seed=seed,strategy="margin")
-        if (not torch.equal(now.tokens,baseline.tokens) or action["actual_delay_shorter"]
-                or now.accounting["forward_rows"]!=later.accounting["forward_rows"]):
-            raise RuntimeError("Fixed action failed native-commit, delay or forward-budget equivalence")
-        before=record("commit_now",now,selector="fixed_action",intervention_step=step)
-        after=record("defer",later,selector="fixed_action",intervention_step=step)
-        rows.append({"step":step,**action,"scores":risk,"probe":probe,"shared_cost":shared.record(),
-                     "baseline_correct":before["correct"],"method_correct":after["correct"],
-                     "commit_parse_status":before["parse_status"],"defer_parse_status":after["parse_status"],
-                     "commit_answer":before["answer"],"defer_answer":after["answer"],
-                     "beneficial":not before["correct"] and after["correct"],
-                     "harmful":before["correct"] and not after["correct"],
-                     "output_token_changes":int(now.tokens.ne(later.tokens).sum()),
-                     "commit_cost":now.accounting,"defer_cost":later.accounting})
+        eligible=current.eq(mask)&(positions>=block[0])&(positions<block[1])
+        choices=(margin_nominations(margin,eligible,schedule.counts()[step],nomination)
+                 if stratified else (("uniform",nomination),))
+        for stratum,weights in choices:
+            swap=match_swaps(current,schedule,step,mask,margin,risk=weights,matching=margin,count=1)
+            if swap is None:
+                raise ValueError("Fixed action has no admissible replacement")
+            target,replacement,_=swap
+            probe_forward=forward() if stratified else shared
+            belief,probe=protected_probe(state,logits,target,proposal_settings("future_confidence_weighted",4),
+                                        probe_forward,generator=rng(current.device,stable_seed(seed,step,317)),block=block)
+            if belief is None or probe["candidate_count"]!=4 or not probe["target_protected"]:
+                raise ValueError("Fixed action requires four protected lookahead candidates")
+            confidence=1-logits[target].float().softmax(-1).amax()
+            risk={"confidence":float(confidence),"margin":-float(margin[target].item()),
+                  "future_anchor_risk":float(belief["future_anchor_risk"].item())}
+            if not torch.isfinite(torch.tensor(list(risk.values()))).all():
+                raise ValueError("Fixed action risk scores must be finite")
+            now,later,action=swap_branches(forward,current,schedule,step,mask,swap,
+                                          delay=cfg["fixed_action_delay"],seed=seed,strategy="margin")
+            if (not torch.equal(now.tokens,baseline.tokens) or action["actual_delay_shorter"]
+                    or now.accounting["forward_rows"]!=later.accounting["forward_rows"]):
+                raise RuntimeError("Fixed action failed native-commit, delay or forward-budget equivalence")
+            before=record("commit_now",now,selector="fixed_action",intervention_step=step,stratum=stratum)
+            after=record("defer",later,selector="fixed_action",intervention_step=step,stratum=stratum)
+            rows.append({"step":step,"stratum":stratum,**action,"scores":risk,"probe":probe,
+                         "margin_gap":float((margin[target]-margin[replacement]).item()),
+                         "shared_cost":probe_forward.record(),
+                         "state_anchor_cost":shared.record() if stratum=="low_gap" else None,
+                         "baseline_correct":before["correct"],"method_correct":after["correct"],
+                         "commit_parse_status":before["parse_status"],"defer_parse_status":after["parse_status"],
+                         "commit_answer":before["answer"],"defer_answer":after["answer"],
+                         "beneficial":not before["correct"] and after["correct"],
+                         "harmful":before["correct"] and not after["correct"],
+                         "output_token_changes":int(now.tokens.ne(later.tokens).sum()),
+                         "commit_cost":now.accounting,"defer_cost":later.accounting})
     return rows
 
 

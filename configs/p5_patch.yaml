@@ -9,6 +9,8 @@
   "generation": {"base":"pilot","split":"exploration","questions":64,"schedules":["lowstep_16","standard_efficient","standard"],"fixed_ablation":true},
   "intervention_paired": {"base":"intervention","split":"diagnostic","questions":32},
   "intervention_fixed_action": {"base":"intervention","split":"exploration","questions":64,"question_offset":64,"schedules":["standard"],"fixed_action_steps":[8,40],"fixed_action_delay":2,"job_timeout_seconds":120},
+  "intervention_margin_screen": {"base":"intervention_fixed_action","questions":32,"margin_strata":true},
+  "intervention_margin_expand": {"base":"intervention_margin_screen","question_offset":96},
   "confirmation_belief": {"base":"belief_screen","split":"confirmation","questions":64},
   "confirmation_math": {"base":"math_embedding","split":"confirmation","questions":64},
   "confirmation_generation": {"base":"generation","split":"confirmation","questions":64},
